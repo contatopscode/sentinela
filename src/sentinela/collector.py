@@ -162,6 +162,7 @@ class AnalysisContext:
     passthrough_env: tuple[str, ...] = ()
     excludes: tuple[str, ...] = DEFAULT_EXCLUDES
     dependency_files: tuple[Path, ...] = ()
+    package_json_files: tuple[Path, ...] = ()
 
 
 def is_excluded(relative: Path, excludes: tuple[str, ...]) -> bool:
@@ -213,6 +214,7 @@ def collect_context(
     language_files: list[Path] = []
     # Manifestos também ignoram os limites de leitura: quem os lê é o auditor.
     dependency_files: list[Path] = []
+    package_json_files: list[Path] = []
     for directory, dirnames, filenames in os.walk(resolved):
         base = Path(directory)
         relative_dir = base.relative_to(resolved)
@@ -232,6 +234,8 @@ def collect_context(
             language_files.append(path)
             if manifest_kind(filename) is not None:
                 dependency_files.append(path)
+            if filename == "package.json":
+                package_json_files.append(path)
             is_python = path.suffix == ".py"
             is_script = is_script_source(path)
             if is_python:
@@ -262,4 +266,5 @@ def collect_context(
         passthrough_env=passthrough_env,
         excludes=excludes,
         dependency_files=tuple(sorted(dependency_files)),
+        package_json_files=tuple(sorted(package_json_files)),
     )

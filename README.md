@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml/badge.svg)](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml) [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript, por enquanto, faz só a varredura de segredos. Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
+O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript faz a varredura de segredos e, com autorização explícita, roda o script `test` do `package.json` e audita as dependências. Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
 
 ## Instalação
 
@@ -51,9 +51,9 @@ docker build -t sentinela .
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" sentinela
 ```
 
-Executar os testes significa executar código do repositório analisado. Use isolamento, como um container, ao revisar código não confiável. O Sentinela não altera esse repositório. A auditoria de dependências é opcional, acessa a rede e só roda com `--network-audit`. Código de teste pode realizar operações próprias; rode-o em ambiente isolado.
+Executar os testes significa executar código do repositório analisado. Use isolamento, como um container, ao revisar código não confiável. O Sentinela não altera esse repositório. Com `--run-tests` o Sentinela roda `pytest` em projeto Python e `npm test` em cada `package.json` com `scripts.test`. O `npm test` executa o comando que o projeto declarou (inclusive `pretest` e `posttest`), com o `.npmrc` do pacote valendo, e `--exclude` não filtra o que esse comando lê por dentro. A auditoria de dependências é opcional, acessa a rede e só roda com `--network-audit`. Código de teste pode realizar operações próprias; rode-o em ambiente isolado.
 
-Ferramentas externas recebem um ambiente mínimo (`PATH`, `HOME`, locale e diretórios temporários): chaves como `OPENAI_API_KEY` ou `GITHUB_TOKEN` não são repassadas por variável de ambiente ao código analisado. Se os testes do alvo precisarem de alguma variável, autorize-a por nome em `SENTINELA_PASSTHROUGH_ENV` (lista separada por vírgulas). Proxy e certificados só são repassados ao `pip-audit` e ao `npm`, e esses auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, nem por `SENTINELA_PASSTHROUGH_ENV`.
+Ferramentas externas recebem um ambiente mínimo (`PATH`, `HOME`, locale e diretórios temporários): chaves como `OPENAI_API_KEY` ou `GITHUB_TOKEN` não são repassadas por variável de ambiente ao código analisado. Se os testes do alvo precisarem de alguma variável, autorize-a por nome em `SENTINELA_PASSTHROUGH_ENV` (lista separada por vírgulas). Proxy e certificados são repassados por padrão só à auditoria (`pip-audit` e `npm audit`); o `npm test` só os recebe se a variável for listada em `SENTINELA_PASSTHROUGH_ENV`. Os auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, nem por `SENTINELA_PASSTHROUGH_ENV`.
 
 ### Auditoria de dependências
 
@@ -112,7 +112,11 @@ Na CLI, `--sarif-output ARQUIVO` grava o SARIF junto com o relatório principal,
 
 ## Analisadores
 
-- **QA:** só roda pytest com `--run-tests`; tenta uma repetição para identificar falhas instáveis e registra arquivos alterados sem linhas cobertas quando `pytest-cov` está instalado.
+- **QA:** só roda testes com `--run-tests`, detectando o que o projeto declara:
+  - `pytest`, quando há arquivo `test_*.py` ou `*_test.py`, ou configuração na raiz (`pytest.ini`; `[tool.pytest.ini_options]` no `pyproject.toml`; `[pytest]` ou `[tool:pytest]` no `setup.cfg` ou `tox.ini`);
+  - `npm test`, para cada `package.json` com `scripts.test` preenchido. Pacote abaixo de outro que já declara o script não roda de novo, e `package.json` ilegível, inválido, acima de `SENTINELA_MAX_FILE_BYTES` ou sem o script é ignorado sem aviso. As dependências precisam estar instaladas antes (o Sentinela não roda `npm install`).
+
+  Cada suíte que falha é repetida uma vez para identificar falha instável, e o timeout vale por suíte. Arquivos alterados sem linhas cobertas e duração por teste existem só na suíte pytest (cobertura requer `pytest-cov`); as durações vêm do relatório JUnit gerado pelo pytest (o achado aponta para o arquivo coletado, com identificador opaco, e durações acima do tempo limite são descartadas), não do texto de saída. Sem suíte detectada, ou quando o pytest não coleta nenhum teste, o relatório traz um aviso. A saída dos testes não entra no relatório.
 - **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`), incluindo formas sem aspas de `.env`, YAML e INI (`CHAVE=valor`, `chave: valor`) e de SQL (`PASSWORD 'valor'`). A evidência desses achados é só o marcador, sem o conteúdo da linha; referências e placeholders são ignorados (prefixo como `dev-` ou `test-` só conta quando o valor é uma frase de três ou mais palavras minúsculas, sem número) e, em código-fonte, valor sem aspas só conta se tiver número. Usa Bandit se instalado. `pip-audit` e `npm audit` consultam advisories apenas quando explicitamente autorizados.
 - **Performance:** detecta laços aninhados como heurística, usa Radon para complexidade e mede duração de testes durante a execução QA autorizada.
 

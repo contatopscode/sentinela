@@ -7,6 +7,16 @@ from sentinela.collector import AnalysisContext
 from sentinela.models import Finding, Severity
 
 
+def _context(timeout_seconds: int = 120) -> AnalysisContext:
+    # O arquivo de teste é só um nome: basta para a suíte pytest ser detectada.
+    return AnalysisContext(
+        root=Path("."),
+        python_files=(Path("test_exemplo.py"),),
+        run_tests=True,
+        timeout_seconds=timeout_seconds,
+    )
+
+
 def _qa_with(results: list[tuple[int, str] | type[Exception]]) -> list[Finding]:
     calls = iter(results)
 
@@ -16,7 +26,7 @@ def _qa_with(results: list[tuple[int, str] | type[Exception]]) -> list[Finding]:
             raise result("simulado")
         return result[0], result[1], ""
 
-    context = AnalysisContext(root=Path("."), python_files=(), run_tests=True)
+    context = _context()
     return QAAnalyzer(runner=runner).run(context)
 
 
@@ -49,7 +59,7 @@ def test_qa_retry_respects_the_remaining_budget() -> None:
         time.sleep(0.05)
         return 1, "", ""
 
-    context = AnalysisContext(root=Path("."), python_files=(), run_tests=True, timeout_seconds=2)
+    context = _context(timeout_seconds=2)
 
     findings = QAAnalyzer(runner=runner).run(context)
 
@@ -66,7 +76,7 @@ def test_qa_retry_is_skipped_when_the_budget_is_gone() -> None:
         chamadas.append(context.timeout_seconds)
         return 1, "", ""
 
-    context = AnalysisContext(root=Path("."), python_files=(), run_tests=True, timeout_seconds=0)
+    context = _context(timeout_seconds=0)
 
     findings = QAAnalyzer(runner=runner).run(context)
 
