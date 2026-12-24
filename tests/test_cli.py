@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from sentinela.cli import main
+import pytest
+
+from sentinela.cli import build_parser, main
 
 
 def test_help_returns_success(capsys) -> None:
@@ -35,3 +37,13 @@ def test_sarif_format_is_valid_without_analyzers(monkeypatch, capsys) -> None:
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["version"] == "2.1.0"
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [([], False), (["--network-audit"], True), (["--network-pip-audit"], True)],
+)
+def test_cli_accepts_both_network_audit_flags(arguments: list[str], expected: bool) -> None:
+    args = build_parser().parse_args(["review", ".", *arguments])
+
+    assert args.network_audit is expected

@@ -50,6 +50,49 @@ def test_network_settings_only_reach_network_tools() -> None:
     assert "HTTPS_PROXY" not in child_environment("bandit", source=_FAKE_ENV)
 
 
+def test_npm_receives_proxy_and_node_certificates() -> None:
+    source = {**_FAKE_ENV, "NODE_EXTRA_CA_CERTS": "/etc/exemplo.pem"}
+    npm = child_environment("npm", source=source)
+
+    assert npm["HTTPS_PROXY"] == "http://proxy.invalid:3128"
+    assert npm["NODE_EXTRA_CA_CERTS"] == "/etc/exemplo.pem"
+    assert "GITHUB_TOKEN" not in npm
+    for tool in ("bandit", "pytest"):
+        assert "NODE_EXTRA_CA_CERTS" not in child_environment(tool, source=source)
+
+
+@pytest.mark.parametrize("tool", ["pip-audit", "npm"])
+def test_auditors_never_receive_python_import_paths(tool: str) -> None:
+    source = {**_FAKE_ENV, "PYTHONPATH": "/repo", "PYTHONHOME": "/repo"}
+
+    for passthrough in ((), ("PYTHONPATH", "PYTHONHOME", "CUSTOM_VAR")):
+        environment = child_environment(tool, passthrough, source=source)
+
+        assert not {"PYTHONPATH", "PYTHONHOME"} & environment.keys()
+
+
+@pytest.mark.parametrize("tool", ["bandit", "pytest"])
+def test_other_tools_keep_python_import_paths(tool: str) -> None:
+    source = {**_FAKE_ENV, "PYTHONPATH": "/repo", "PYTHONHOME": "/repo"}
+
+    environment = child_environment(tool, source=source)
+
+    assert (environment["PYTHONPATH"], environment["PYTHONHOME"]) == ("/repo", "/repo")
+
+
+def test_run_command_hides_pythonpath_from_auditor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setattr(
+        "sentinela.analyzers.commands.find_executable", lambda _name: sys.executable
+    )
+    context = AnalysisContext(root=tmp_path, python_files=(), passthrough_env=("PYTHONPATH",))
+
+    assert "PYTHONPATH" not in _child_env("pip-audit", context)
+    assert _child_env("pytest", context)["PYTHONPATH"] == str(tmp_path)
+
+
 def test_run_command_does_not_leak_parent_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

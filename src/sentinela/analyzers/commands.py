@@ -75,9 +75,14 @@ _NETWORK_ENVIRONMENT = frozenset(
         "PIP_INDEX_URL",
         "PIP_EXTRA_INDEX_URL",
         "PIP_CERT",
+        "NODE_EXTRA_CA_CERTS",
     }
 )
-_NETWORK_TOOLS = frozenset({"pip-audit"})
+_NETWORK_TOOLS = frozenset({"pip-audit", "npm"})
+
+# O pip-audit chama `python -m pip`: com estas, o interpretador poderia importar
+# código do repositório. Nem o passthrough as devolve aos auditores.
+_PYTHON_IMPORT_ENVIRONMENT = frozenset({"PYTHONPATH", "PYTHONHOME"})
 
 
 def child_environment(
@@ -90,6 +95,7 @@ def child_environment(
     allowed = set(_BASE_ENVIRONMENT) | set(passthrough)
     if tool in _NETWORK_TOOLS:
         allowed |= _NETWORK_ENVIRONMENT
+        allowed -= _PYTHON_IMPORT_ENVIRONMENT
     environment = {name: value for name, value in origin.items() if name in allowed}
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PYTHONIOENCODING"] = "utf-8"

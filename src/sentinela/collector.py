@@ -8,6 +8,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from sentinela.manifests import manifest_kind
+
 # Diretórios que nunca contêm código do projeto: ambientes, caches e artefatos de build.
 DEFAULT_EXCLUDES: tuple[str, ...] = (
     ".git",
@@ -159,6 +161,7 @@ class AnalysisContext:
     test_durations: tuple[tuple[str, float], ...] = ()
     passthrough_env: tuple[str, ...] = ()
     excludes: tuple[str, ...] = DEFAULT_EXCLUDES
+    dependency_files: tuple[Path, ...] = ()
 
 
 def is_excluded(relative: Path, excludes: tuple[str, ...]) -> bool:
@@ -208,6 +211,8 @@ def collect_context(
     # Todo caminho não excluído conta para a detecção de linguagem, inclusive
     # arquivo grande ou binário: os limites de leitura não escondem a linguagem.
     language_files: list[Path] = []
+    # Manifestos também ignoram os limites de leitura: quem os lê é o auditor.
+    dependency_files: list[Path] = []
     for directory, dirnames, filenames in os.walk(resolved):
         base = Path(directory)
         relative_dir = base.relative_to(resolved)
@@ -225,6 +230,8 @@ def collect_context(
             if is_excluded(path.relative_to(resolved), excludes):
                 continue
             language_files.append(path)
+            if manifest_kind(filename) is not None:
+                dependency_files.append(path)
             is_python = path.suffix == ".py"
             is_script = is_script_source(path)
             if is_python:
@@ -254,4 +261,5 @@ def collect_context(
         timeout_seconds=timeout_seconds,
         passthrough_env=passthrough_env,
         excludes=excludes,
+        dependency_files=tuple(sorted(dependency_files)),
     )

@@ -50,7 +50,7 @@ def test_secret_evidence_is_masked(tmp_path: Path) -> None:
     assert "[SEGREDO:mascarado]" in finding.evidence
 
 
-def test_bandit_and_pip_audit_commands_are_controlled_by_context(tmp_path: Path) -> None:
+def test_bandit_and_dependency_audit_are_controlled_by_context(tmp_path: Path) -> None:
     commands: list[list[str]] = []
 
     def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
@@ -65,8 +65,10 @@ def test_bandit_and_pip_audit_commands_are_controlled_by_context(tmp_path: Path)
 
     commands.clear()
     network = AnalysisContext(root=tmp_path, python_files=(source,), allow_network_audit=True)
-    SecurityAnalyzer(runner=runner).run(network)
-    assert [command[0] for command in commands] == ["bandit", "pip-audit"]
+    warnings: list[str] = []
+    SecurityAnalyzer(runner=runner, warnings=warnings).run(network)
+    assert [command[0] for command in commands] == ["bandit"]
+    assert "nenhum manifesto reconhecido" in warnings[0]
 
 
 def test_performance_finds_nested_loops_without_tool_output(tmp_path: Path) -> None:

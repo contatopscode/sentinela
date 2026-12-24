@@ -9,6 +9,7 @@ from pathlib import Path
 
 from sentinela.analyzers.base import CommandRunner
 from sentinela.analyzers.commands import ToolUnavailableError, run_command
+from sentinela.analyzers.dependencies import audit_dependencies
 from sentinela.collector import AnalysisContext
 from sentinela.masking import mask_text
 from sentinela.models import Analyzer, Finding, Severity
@@ -206,14 +207,17 @@ def mask_secrets(text: str) -> str:
 class SecurityAnalyzer:
     name = "security"
 
-    def __init__(self, runner: CommandRunner = run_command) -> None:
+    def __init__(
+        self, runner: CommandRunner = run_command, warnings: list[str] | None = None
+    ) -> None:
         self.runner = runner
+        self.warnings: list[str] = [] if warnings is None else warnings
 
     def run(self, context: AnalysisContext) -> list[Finding]:
         findings = self._scan_secrets(context)
         findings.extend(self._bandit(context))
         if context.allow_network_audit:
-            findings.extend(self._pip_audit(context))
+            findings.extend(audit_dependencies(context, self.runner, self.warnings))
         return findings
 
     def _scan_secrets(self, context: AnalysisContext) -> list[Finding]:
@@ -287,36 +291,6 @@ class SecurityAnalyzer:
                     raw_severity=severity,
                 )
             )
-        return findings
-
-    def _pip_audit(self, context: AnalysisContext) -> list[Finding]:
-        try:
-            code, stdout, _ = self.runner(["pip-audit", "--format", "json"], context)
-        except ToolUnavailableError:
-            return []
-        except TimeoutError:
-            return []
-        if code not in {0, 1}:
-            return []
-        try:
-            packages = json.loads(stdout)
-        except json.JSONDecodeError:
-            return []
-        findings: list[Finding] = []
-        for package in packages:
-            for vulnerability in package.get("vulns", []):
-                identifier = str(vulnerability.get("id", "unknown"))
-                findings.append(
-                    Finding(
-                        id=f"pip-audit:{package.get('name')}:{identifier}",
-                        analyzer=Analyzer.SECURITY,
-                        rule=identifier,
-                        title=f"Vulnerabilidade reportada em {package.get('name', 'dependência')}",
-                        file="<dependências>",
-                        evidence=f"Versão instalada: {package.get('version', 'desconhecida')}",
-                        raw_severity=Severity.HIGH,
-                    )
-                )
         return findings
 
 

@@ -37,7 +37,7 @@ sentinela review /caminho/do/projeto
 sentinela review /caminho/do/projeto --run-tests
 
 # Autoriza explicitamente consultar a rede para auditar dependências
-sentinela review /caminho/do/projeto --network-pip-audit
+sentinela review /caminho/do/projeto --network-audit
 
 # Saídas para terminal, integração contínua ou ferramentas SARIF
 sentinela review /caminho/do/projeto --format json
@@ -51,9 +51,19 @@ docker build -t sentinela .
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" sentinela
 ```
 
-Executar os testes significa executar código do repositório analisado. Use isolamento, como um container, ao revisar código não confiável. O Sentinela não altera esse repositório. A auditoria `pip-audit` é opcional, acessa a rede e só roda com `--network-pip-audit`. Código de teste pode realizar operações próprias; rode-o em ambiente isolado.
+Executar os testes significa executar código do repositório analisado. Use isolamento, como um container, ao revisar código não confiável. O Sentinela não altera esse repositório. A auditoria de dependências é opcional, acessa a rede e só roda com `--network-audit`. Código de teste pode realizar operações próprias; rode-o em ambiente isolado.
 
-Ferramentas externas recebem um ambiente mínimo (`PATH`, `HOME`, locale e diretórios temporários): chaves como `OPENAI_API_KEY` ou `GITHUB_TOKEN` não são repassadas por variável de ambiente ao código analisado. Se os testes do alvo precisarem de alguma variável, autorize-a por nome em `SENTINELA_PASSTHROUGH_ENV` (lista separada por vírgulas). Proxy e certificados só são repassados ao `pip-audit`.
+Ferramentas externas recebem um ambiente mínimo (`PATH`, `HOME`, locale e diretórios temporários): chaves como `OPENAI_API_KEY` ou `GITHUB_TOKEN` não são repassadas por variável de ambiente ao código analisado. Se os testes do alvo precisarem de alguma variável, autorize-a por nome em `SENTINELA_PASSTHROUGH_ENV` (lista separada por vírgulas). Proxy e certificados só são repassados ao `pip-audit` e ao `npm`, e esses auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, nem por `SENTINELA_PASSTHROUGH_ENV`.
+
+### Auditoria de dependências
+
+`--network-audit` (o nome antigo `--network-pip-audit` continua aceito) audita os manifestos encontrados no repositório:
+
+- `requirements*.txt`, com `pip-audit` em modo congelado (`--no-deps --disable-pip`): sem pip e sem executar código do repositório. Só versões fixadas com `==`; dependência editável ou por URL é ignorada com aviso, e uma dependência sem versão fixada faz o arquivo inteiro falhar com aviso. Arquivo com inclusão por `-r`/`--requirement` não é auditado (aviso), porque o modo congelado não resolve inclusões.
+- `pyproject.toml` com `[project].dependencies`: o `pip-audit` resolve as dependências declaradas com pip em um venv temporário, sem instalar o projeto analisado. A resolução pode construir pacotes de terceiros distribuídos só como código-fonte, o que executa o código deles. Arquivo com dependência por URL, caminho ou opção do pip não é auditado.
+- `package-lock.json`, com `npm audit` para cada um. O `npm` lê o `.npmrc` do diretório auditado (registry, proxy, `strict-ssl`): em repositório não confiável, use um ambiente sem credenciais do npm.
+
+Ferramenta ausente, falha, timeout, resposta inválida e manifesto Python ilegível ou acima do limite de leitura viram avisos no relatório e não interrompem a revisão. Cada achado aponta para o manifesto de origem.
 
 No Markdown, prováveis falsos positivos aparecem agrupados por regra; use `--show-false-positives` para listá-los. JSON e SARIF sempre trazem todos os achados.
 
@@ -81,7 +91,7 @@ Por padrão, a Action não executa os testes do alvo nem consulta a rede para ad
 
 #### Code scanning (SARIF)
 
-Com `upload-sarif: "true"`, os achados também vão para a aba **Security → Code scanning** do repositório, como alertas com linha e severidade. O job precisa de `security-events: write`. Em PRs de forks o upload é pulado. Achados sem arquivo, como vulnerabilidades de dependências, entram como notificações da execução. O input `exclude` repassa diretórios a ignorar (`SENTINELA_EXCLUDE`), e o output `sarif-file` aponta o arquivo gerado.
+Com `upload-sarif: "true"`, os achados também vão para a aba **Security → Code scanning** do repositório, como alertas com linha e severidade. O job precisa de `security-events: write`. Em PRs de forks o upload é pulado. Vulnerabilidades de dependências apontam para o manifesto; achados sem arquivo entram como notificações da execução. O input `exclude` repassa diretórios a ignorar (`SENTINELA_EXCLUDE`), e o output `sarif-file` aponta o arquivo gerado.
 
 ```yaml
 permissions:
@@ -103,7 +113,7 @@ Na CLI, `--sarif-output ARQUIVO` grava o SARIF junto com o relatório principal,
 ## Analisadores
 
 - **QA:** só roda pytest com `--run-tests`; tenta uma repetição para identificar falhas instáveis e registra arquivos alterados sem linhas cobertas quando `pytest-cov` está instalado.
-- **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`), incluindo formas sem aspas de `.env`, YAML e INI (`CHAVE=valor`, `chave: valor`) e de SQL (`PASSWORD 'valor'`). A evidência desses achados é só o marcador, sem o conteúdo da linha; referências e placeholders são ignorados (prefixo como `dev-` ou `test-` só conta quando o valor é uma frase de três ou mais palavras minúsculas, sem número) e, em código-fonte, valor sem aspas só conta se tiver número. Usa Bandit se instalado. `pip-audit` consulta advisories apenas quando explicitamente autorizado na CLI.
+- **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`), incluindo formas sem aspas de `.env`, YAML e INI (`CHAVE=valor`, `chave: valor`) e de SQL (`PASSWORD 'valor'`). A evidência desses achados é só o marcador, sem o conteúdo da linha; referências e placeholders são ignorados (prefixo como `dev-` ou `test-` só conta quando o valor é uma frase de três ou mais palavras minúsculas, sem número) e, em código-fonte, valor sem aspas só conta se tiver número. Usa Bandit se instalado. `pip-audit` e `npm audit` consultam advisories apenas quando explicitamente autorizados.
 - **Performance:** detecta laços aninhados como heurística, usa Radon para complexidade e mede duração de testes durante a execução QA autorizada.
 
 Ferramentas externas ausentes não interrompem os outros analisadores; o relatório mostra avisos. Os analisadores podem ser selecionados por `SENTINELA_ANALYZERS` com uma lista separada por vírgulas (`qa,security,performance`).

@@ -6,7 +6,7 @@ inputs:
     required: false
     default: "false"
   audit-dependencies:
-    description: Explicitly allow pip-audit to access the network.
+    description: Explicitly allow the dependency auditors (pip-audit and npm audit) to access the network.
     required: false
     default: "false"
   post-comment:
@@ -53,7 +53,7 @@ runs:
           args+=(--run-tests)
         fi
         if [[ "$SENTINELA_AUDIT_DEPENDENCIES" == "true" ]]; then
-          args+=(--network-pip-audit)
+          args+=(--network-audit)
         fi
         report_file="$RUNNER_TEMP/sentinela-report.md"
         sentinela "${args[@]}" > "$report_file"

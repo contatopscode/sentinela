@@ -37,7 +37,7 @@ sentinela review /path/to/project
 sentinela review /path/to/project --run-tests
 
 # Explicitly authorizes a network request to audit dependencies
-sentinela review /path/to/project --network-pip-audit
+sentinela review /path/to/project --network-audit
 
 # Terminal, CI, or SARIF output
 sentinela review /path/to/project --format json
@@ -51,9 +51,19 @@ docker build -t sentinela .
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" sentinela
 ```
 
-Running tests executes code from the reviewed repository. Use isolation, such as a container, when reviewing untrusted code. Sentinela does not modify that repository. `pip-audit` is optional, accesses the network, and only runs with `--network-pip-audit`. Test code may perform its own operations; run it in an isolated environment.
+Running tests executes code from the reviewed repository. Use isolation, such as a container, when reviewing untrusted code. Sentinela does not modify that repository. Dependency auditing is optional, accesses the network, and only runs with `--network-audit`. Test code may perform its own operations; run it in an isolated environment.
 
-External tools receive a minimal environment (`PATH`, `HOME`, locale and temp directories): keys such as `OPENAI_API_KEY` or `GITHUB_TOKEN` are not passed to the reviewed code through environment variables. If the target's tests need a variable, allow it by name in `SENTINELA_PASSTHROUGH_ENV` (comma-separated). Proxy and certificate settings are passed to `pip-audit` only.
+External tools receive a minimal environment (`PATH`, `HOME`, locale and temp directories): keys such as `OPENAI_API_KEY` or `GITHUB_TOKEN` are not passed to the reviewed code through environment variables. If the target's tests need a variable, allow it by name in `SENTINELA_PASSTHROUGH_ENV` (comma-separated). Proxy and certificate settings are passed to `pip-audit` and `npm` only, and these auditors never receive `PYTHONPATH` or `PYTHONHOME`, not even through `SENTINELA_PASSTHROUGH_ENV`.
+
+### Dependency audit
+
+`--network-audit` (the old name `--network-pip-audit` is still accepted) audits the manifests found in the repository:
+
+- `requirements*.txt`, with `pip-audit` in frozen mode (`--no-deps --disable-pip`): no pip and no repository code is run. Only `==` pins; editable and URL dependencies are skipped with a warning, and an unpinned dependency makes the whole file fail with a warning. A file with a `-r`/`--requirement` include is not audited (warning), because frozen mode does not resolve includes.
+- `pyproject.toml` with `[project].dependencies`: `pip-audit` resolves the declared dependencies with pip in a temporary venv, without installing the reviewed project. Resolution may build third-party packages shipped only as source, which runs their code. A file with a URL, path or pip option dependency is not audited.
+- `package-lock.json`, with `npm audit` for each one. `npm` reads the `.npmrc` of the audited directory (registry, proxy, `strict-ssl`): for untrusted repositories, use an environment without npm credentials.
+
+A missing tool, failure, timeout, invalid response, or a Python manifest that cannot be read or exceeds the read limit becomes a report warning and does not interrupt the review. Each finding points to its manifest.
 
 In Markdown, likely false positives are grouped by rule; use `--show-false-positives` to list them. JSON and SARIF always include every finding.
 
@@ -81,7 +91,7 @@ By default, the Action does not run target tests or query the network for adviso
 
 #### Code scanning (SARIF)
 
-With `upload-sarif: "true"`, findings also go to the repository's **Security → Code scanning** tab as alerts with line and severity. The job needs `security-events: write`. On fork PRs the upload is skipped. Findings without a file, such as dependency vulnerabilities, become run notifications. The `exclude` input passes extra directories to skip (`SENTINELA_EXCLUDE`), and the `sarif-file` output points to the generated file.
+With `upload-sarif: "true"`, findings also go to the repository's **Security → Code scanning** tab as alerts with line and severity. The job needs `security-events: write`. On fork PRs the upload is skipped. Dependency vulnerabilities point to the manifest; findings without a file become run notifications. The `exclude` input passes extra directories to skip (`SENTINELA_EXCLUDE`), and the `sarif-file` output points to the generated file.
 
 ```yaml
 permissions:
@@ -103,7 +113,7 @@ On the CLI, `--sarif-output FILE` writes SARIF next to the main report without r
 ## Analyzers
 
 - **QA:** runs pytest only with `--run-tests`; retries once to identify flaky failures and reports changed files with no covered lines when `pytest-cov` is installed.
-- **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`), including unquoted forms in `.env`, YAML and INI (`KEY=value`, `key: value`) and in SQL (`PASSWORD 'value'`). The evidence of these findings is only the marker, never the line content; references and placeholders are ignored (a prefix such as `dev-` or `test-` only counts when the value is a phrase of three or more lowercase words, with no digit) and, in source code, an unquoted value only counts when it has a digit. Uses Bandit when installed. `pip-audit` queries advisories only when explicitly enabled on the CLI.
+- **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`), including unquoted forms in `.env`, YAML and INI (`KEY=value`, `key: value`) and in SQL (`PASSWORD 'value'`). The evidence of these findings is only the marker, never the line content; references and placeholders are ignored (a prefix such as `dev-` or `test-` only counts when the value is a phrase of three or more lowercase words, with no digit) and, in source code, an unquoted value only counts when it has a digit. Uses Bandit when installed. `pip-audit` and `npm audit` query advisories only when explicitly enabled.
 - **Performance:** detects nested loops as a heuristic, uses Radon for complexity, and measures test durations during an authorized QA run.
 
 Missing external tools do not stop other analyzers; the report includes warnings. Select analyzers with the comma-separated `SENTINELA_ANALYZERS` variable (`qa,security,performance`).

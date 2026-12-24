@@ -8,6 +8,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Auditoria de dependências para Python (`requirements*.txt` em modo congelado, sem executar pip, e `pyproject.toml` com `[project].dependencies`) e Node (`package-lock.json`, com `npm audit`), ativada por `--network-audit` (`--network-pip-audit` continua aceito). Os achados apontam para o manifesto, e falha, timeout ou ferramenta ausente viram aviso.
+- Na auditoria de dependências, `requirements*.txt` com inclusão `-r`/`--requirement` é recusado com aviso (o modo congelado não a lê), manifesto Python ilegível ou acima do limite de leitura gera aviso, os auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, e nomes de pacote e IDs de vulnerabilidade vindos deles que pareçam segredo ou fujam do formato esperado (PYSEC, CVE, GHSA, OSV; nomes PEP 503 e npm) viram um identificador opaco com prefixo `~` e hash, sem colidir com valores literais.
 - Opção `--exclude` (repetível) e variável `SENTINELA_EXCLUDE` (lista separada por vírgulas) para ignorar diretórios.
 - Novas exclusões padrão: `node_modules`, `.tox`, `.nox`, `.eggs`, caches de ferramentas e `.claude/worktrees`.
 - Eval ampliado de 12 para 22 casos (segredos, SQL, YAML, TLS, controles negativos e regressão de exclusões), com métricas por regra.
@@ -22,12 +24,16 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O mascaramento reconhece chaves com prefixo `sk-`: nomes de pacote e identificadores nesse formato viram identificador opaco na auditoria de dependências, e o valor não aparece no JSON, no SARIF nem no texto enviado ao classificador.
 - A evidência dos achados de segredo da varredura local passa a ser só o marcador `[SEGREDO:mascarado]`: o resto da linha podia carregar pedaço do valor para o relatório e para o classificador.
 - O coletor poda os diretórios excluídos antes de descer neles, em vez de listar tudo e filtrar depois, o que acelera repositórios com `node_modules`.
 - SARIF passa a incluir `$schema`, versão da ferramenta, descrições e ajuda das regras, `ruleIndex`, tags e `security-severity` nas regras de segurança. Achados sem arquivo viram notificações da execução, e achados de arquivo inteiro apontam para a linha 1.
 
 ### Corrigido
 
+- O `pip-audit` rodava sem alvo e auditava o ambiente do próprio Sentinela; agora audita os manifestos do repositório analisado.
+- A saída do `pip-audit` 2.x (objeto com `dependencies`) era lida como lista e derrubava o analisador de segurança.
+- Timeout e erro do `pip-audit` eram silenciados, e a mesma vulnerabilidade podia aparecer repetida.
 - Exclusões passam a valer só sobre o caminho relativo à raiz analisada; antes, uma pasta `venv` acima do projeto fazia todos os arquivos serem ignorados.
 - O Bandit recebe as mesmas exclusões do coletor; antes varria a raiz inteira.
 - `sentinela eval` explica que o eval só existe em um clone do repositório, em vez de falhar com erro de arquivo.
