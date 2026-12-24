@@ -110,6 +110,50 @@ def test_openai_classifier_does_not_send_local_finding_ids() -> None:
     assert decision.finding_id == local_id
 
 
+def test_provider_error_becomes_a_clean_runtime_error() -> None:
+    """Erro de rede ou de status do provedor não pode virar traceback cru."""
+    import httpx2 as httpx
+    from openai import APIError
+
+    request = httpx.Request("POST", "https://api.openai.com/v1/responses")
+
+    class ResponsesQueFalha:
+        def parse(self, **kwargs: object) -> object:
+            raise APIError("provedor fora do ar", request=request, body=None)
+
+    class ClienteQueFalha:
+        responses = ResponsesQueFalha()
+
+    classifier = OpenAIClassifier(model="configured-model", client=ClienteQueFalha())
+
+    try:
+        classifier.classify([_finding()])
+    except RuntimeError as exc:
+        assert "provedor do modelo" in str(exc)
+    else:
+        raise AssertionError("o erro do provedor deveria ter virou RuntimeError")
+
+
+def test_erro_inesperado_do_provedor_nao_e_engolido() -> None:
+    """Somente erro do SDK é traduzido; bug de programação continua visível."""
+
+    class ResponsesQueFalha:
+        def parse(self, **kwargs: object) -> object:
+            raise TypeError("argumento desconhecido")
+
+    class ClienteQueFalha:
+        responses = ResponsesQueFalha()
+
+    classifier = OpenAIClassifier(model="configured-model", client=ClienteQueFalha())
+
+    try:
+        classifier.classify([_finding()])
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("o TypeError deveria terContinued")
+
+
 def test_masking_covers_all_finding_text_fields() -> None:
     original = _finding(identifier="path-secret", evidence="api_key='local-demo-value-123'")
     masked = mask_finding(original, max_evidence_chars=20)
