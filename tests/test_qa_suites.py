@@ -576,6 +576,23 @@ def test_many_rejected_cases_consume_the_examined_budget(tmp_path: Path) -> None
     assert durations == ()
 
 
+def test_many_ambiguous_cases_are_rejected(tmp_path: Path) -> None:
+    for index in range(50):
+        _write(tmp_path, f"pkg{index}/test_x.py", "def test_x():\n    pass\n")
+    _write(tmp_path, "tests/test_ok.py", "def test_ok():\n    pass\n")
+    ambiguous = '<testcase classname="test_x" name="test_x" time="1.0" />' * qa._MAX_JUNIT_CASES
+    accepted = '<testcase classname="tests.test_ok" name="test_ok" time="2.0" />'
+    xml = f"<testsuite>{ambiguous}{accepted}</testsuite>"
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, xml)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert durations == ()
+
+
 def test_ambiguous_module_is_ignored_and_exact_path_wins(tmp_path: Path) -> None:
     _write(tmp_path, "a/test_x.py", "def test_x():\n    pass\n")
     _write(tmp_path, "b/test_x.py", "def test_x():\n    pass\n")

@@ -409,7 +409,9 @@ class _ModuleIndex:
 
     def __init__(self, context: AnalysisContext) -> None:
         self._exact: dict[tuple[str, ...], str] = {}
-        self._suffix: dict[tuple[str, ...], set[str]] = {}
+        # Cada sufixo guarda o arquivo único ou None quando é ambíguo; assim
+        # resolver um caso não percorre todos os arquivos daquele sufixo.
+        self._suffix: dict[tuple[str, ...], str | None] = {}
         for path in context.python_files:
             try:
                 relative = path.relative_to(context.root).as_posix()
@@ -420,22 +422,33 @@ class _ModuleIndex:
             module = tuple(relative[:-3].split("/"))
             self._exact[module] = relative
             for size in range(1, len(module) + 1):
-                self._suffix.setdefault(module[-size:], set()).add(relative)
+                key = module[-size:]
+                if key not in self._suffix:
+                    self._suffix[key] = relative
+                elif self._suffix[key] != relative:
+                    self._suffix[key] = None
 
     def resolve(self, parts: list[str]) -> str | None:
         prefix = tuple(parts)
         exact: set[str] = set()
-        suffix: set[str] = set()
+        suffix: str | None = None
+        ambiguous = False
         for size in range(1, len(prefix) + 1):
             key = prefix[:size]
             exact_file = self._exact.get(key)
             if exact_file is not None:
                 exact.add(exact_file)
-            suffix.update(self._suffix.get(key, ()))
+            if key not in self._suffix:
+                continue
+            candidate = self._suffix[key]
+            if candidate is None:
+                ambiguous = True
+            elif suffix is None:
+                suffix = candidate
+            elif suffix != candidate:
+                ambiguous = True
         if len(exact) == 1:
             return next(iter(exact))
-        if exact:
+        if exact or ambiguous:
             return None
-        if len(suffix) == 1:
-            return next(iter(suffix))
-        return None
+        return suffix
