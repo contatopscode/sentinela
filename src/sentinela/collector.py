@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,6 +34,76 @@ SCRIPT_SUFFIXES: frozenset[str] = frozenset(
     {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"}
 )
 
+# Linguagem por extensão. Serve para relatar o que há no repositório e para
+# escolher quais ferramentas externas fazem sentido; não é uma lista de
+# linguagens suportadas pelo Sentinela, que trabalha com qualquer arquivo de texto.
+LANGUAGE_BY_SUFFIX: dict[str, str] = {
+    ".py": "python",
+    ".pyi": "python",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+    ".mts": "typescript",
+    ".cts": "typescript",
+    ".vue": "vue",
+    ".svelte": "svelte",
+    ".go": "go",
+    ".rs": "rust",
+    ".java": "java",
+    ".kt": "kotlin",
+    ".kts": "kotlin",
+    ".rb": "ruby",
+    ".php": "php",
+    ".cs": "csharp",
+    ".c": "c",
+    ".h": "c",
+    ".cc": "cpp",
+    ".cpp": "cpp",
+    ".cxx": "cpp",
+    ".hpp": "cpp",
+    ".hh": "cpp",
+    ".swift": "swift",
+    ".m": "objc",
+    ".mm": "objc",
+    ".scala": "scala",
+    ".pl": "perl",
+    ".lua": "lua",
+    ".r": "r",
+    ".dart": "dart",
+    ".ex": "elixir",
+    ".exs": "elixir",
+    ".erl": "erlang",
+    ".hs": "haskell",
+    ".sh": "shell",
+    ".bash": "shell",
+    ".zsh": "shell",
+    ".ps1": "powershell",
+    ".sql": "sql",
+    ".html": "html",
+    ".htm": "html",
+    ".css": "css",
+    ".scss": "css",
+    ".sass": "css",
+    ".less": "css",
+    ".json": "json",
+    ".yaml": "yaml",
+    ".yml": "yaml",
+    ".toml": "toml",
+    ".ini": "ini",
+    ".xml": "xml",
+    ".tf": "terraform",
+    ".md": "markdown",
+    ".mdx": "markdown",
+    ".rst": "markdown",
+    ".txt": "text",
+}
+
+# Teto padrão de tamanho para um arquivo ser lido como texto.
+DEFAULT_MAX_FILE_BYTES = 1_000_000
+
 
 def is_script_source(path: Path) -> bool:
     """Declarações de tipo e bundles minificados não são código escrito no projeto."""
@@ -41,17 +113,48 @@ def is_script_source(path: Path) -> bool:
     return path.suffix in SCRIPT_SUFFIXES
 
 
+def is_text_file(path: Path, *, max_bytes: int = DEFAULT_MAX_FILE_BYTES) -> bool:
+    """Heurística de conteúdo: binário tem byte nulo e arquivo grande demais fica de fora.
+
+    Não depende de extensão, para que qualquer linguagem seja coberta sem manter
+    uma lista de sufixos que sempre fica desatualizada.
+    """
+    try:
+        if path.stat().st_size > max_bytes:
+            return False
+        with path.open("rb") as handle:
+            chunk = handle.read(8192)
+    except OSError:
+        return False
+    return b"\x00" not in chunk
+
+
+def detect_languages(files: Iterable[Path]) -> tuple[str, ...]:
+    """Linguagens presentes, da mais frequente para a menos frequente."""
+    counts: Counter[str] = Counter()
+    for path in files:
+        language = LANGUAGE_BY_SUFFIX.get(path.suffix.lower())
+        if language is not None:
+            counts[language] += 1
+    return tuple(name for name, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0])))
+
+
 @dataclass(frozen=True, slots=True)
 class AnalysisContext:
     root: Path
     python_files: tuple[Path, ...]
     script_files: tuple[Path, ...] = ()
+    text_files: tuple[Path, ...] | None = None
+    languages: tuple[str, ...] = ()
     run_tests: bool = False
     allow_network_audit: bool = False
     enabled_analyzers: tuple[str, ...] = ("qa", "security", "performance")
+    enabled_tools: tuple[str, ...] = ()
+    sarif_inputs: tuple[str, ...] = ()
     coverage_file: Path | None = None
     max_findings: int = 200
     max_evidence_chars: int = 1000
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
     timeout_seconds: int = 120
     test_durations: tuple[tuple[str, float], ...] = ()
     passthrough_env: tuple[str, ...] = ()
@@ -85,19 +188,23 @@ def collect_context(
     run_tests: bool = False,
     allow_network_audit: bool = False,
     enabled_analyzers: tuple[str, ...] = ("qa", "security", "performance"),
+    enabled_tools: tuple[str, ...] = (),
+    sarif_inputs: tuple[str, ...] = (),
     max_findings: int = 200,
     max_evidence_chars: int = 1000,
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     timeout_seconds: int = 120,
     passthrough_env: tuple[str, ...] = (),
     extra_excludes: tuple[str, ...] = (),
 ) -> AnalysisContext:
-    """Valida o diretório e lista fontes Python, JavaScript e TypeScript sem seguir symlinks."""
+    """Valida o diretório e lista as fontes sem seguir symlinks e sem escrever nada."""
     resolved = Path(root).expanduser().resolve(strict=True)
     if not resolved.is_dir():
         raise ValueError(f"O caminho não é um diretório: {resolved}")
     excludes = DEFAULT_EXCLUDES + tuple(extra_excludes)
     python_files: list[Path] = []
     script_files: list[Path] = []
+    text_files: list[Path] = []
     for directory, dirnames, filenames in os.walk(resolved):
         base = Path(directory)
         relative_dir = base.relative_to(resolved)
@@ -110,22 +217,36 @@ def collect_context(
         )
         for filename in filenames:
             path = base / filename
-            if path.suffix != ".py" and not is_script_source(path):
-                continue
             if path.is_symlink() or not path.is_file():
                 continue
             if is_excluded(path.relative_to(resolved), excludes):
                 continue
-            (python_files if path.suffix == ".py" else script_files).append(path)
+            is_python = path.suffix == ".py"
+            is_script = is_script_source(path)
+            if is_python:
+                python_files.append(path)
+            elif is_script:
+                script_files.append(path)
+            # Declarações de tipo e bundles minificados não são código escrito no
+            # projeto, então ficam fora também da varredura de texto.
+            generated = path.suffix in SCRIPT_SUFFIXES and not is_script
+            if not generated and is_text_file(path, max_bytes=max_file_bytes):
+                text_files.append(path)
+    ordered_text = tuple(sorted(text_files))
     return AnalysisContext(
         root=resolved,
         python_files=tuple(sorted(python_files)),
         script_files=tuple(sorted(script_files)),
+        text_files=ordered_text,
+        languages=detect_languages(ordered_text),
         run_tests=run_tests,
         allow_network_audit=allow_network_audit,
         enabled_analyzers=enabled_analyzers,
+        enabled_tools=enabled_tools,
+        sarif_inputs=sarif_inputs,
         max_findings=max_findings,
         max_evidence_chars=max_evidence_chars,
+        max_file_bytes=max_file_bytes,
         timeout_seconds=timeout_seconds,
         passthrough_env=passthrough_env,
         excludes=excludes,

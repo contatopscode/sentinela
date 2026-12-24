@@ -1,0 +1,104 @@
+"""Coleta agnóstica de linguagem: qualquer arquivo de texto entra na varredura."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from sentinela.analyzers.security import SecurityAnalyzer
+from sentinela.collector import (
+    AnalysisContext,
+    collect_context,
+    detect_languages,
+    is_text_file,
+)
+
+
+def _write(root: Path, relative: str, content: str = "conteudo\n") -> Path:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_text_files_cover_any_extension(tmp_path: Path) -> None:
+    for relative in ("app.py", "web/app.ts", "db/001.sql", "README.md", "config.yaml"):
+        _write(tmp_path, relative)
+
+    context = collect_context(tmp_path)
+
+    found = {path.relative_to(tmp_path).as_posix() for path in context.text_files}
+    assert found == {"app.py", "web/app.ts", "db/001.sql", "README.md", "config.yaml"}
+
+
+def test_binary_and_oversized_files_stay_out(tmp_path: Path) -> None:
+    _write(tmp_path, "ok.txt", "texto\n")
+    (tmp_path / "imagem.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00")
+    (tmp_path / "grande.sql").write_text("x" * 4096, encoding="utf-8")
+
+    context = collect_context(tmp_path, max_file_bytes=1024)
+
+    found = {path.name for path in context.text_files}
+    assert found == {"ok.txt"}
+    assert not is_text_file(tmp_path / "imagem.png")
+    assert not is_text_file(tmp_path / "grande.sql", max_bytes=1024)
+
+
+def test_declarations_and_minified_bundles_are_not_project_code(tmp_path: Path) -> None:
+    _write(tmp_path, "types/env.d.ts", 'declare const password: "exemplo-de-declaracao";\n')
+    _write(tmp_path, "public/vendor.min.js", 'var e={password:"valor-de-bundle"};\n')
+    _write(tmp_path, "src/index.ts", "export const ok = 1;\n")
+
+    context = collect_context(tmp_path)
+
+    found = {path.relative_to(tmp_path).as_posix() for path in context.text_files}
+    assert found == {"src/index.ts"}
+
+
+def test_languages_are_detected_by_frequency(tmp_path: Path) -> None:
+    for index in range(3):
+        _write(tmp_path, f"src/mod{index}.ts", "export const x = 1;\n")
+    _write(tmp_path, "app.py", "x = 1\n")
+    _write(tmp_path, "notas.md", "# notas\n")
+
+    context = collect_context(tmp_path)
+
+    assert context.languages[0] == "typescript"
+    assert set(context.languages) == {"typescript", "python", "markdown"}
+    assert detect_languages([]) == ()
+
+
+def test_secret_scan_reaches_files_outside_python_and_javascript(tmp_path: Path) -> None:
+    _write(tmp_path, "db/002.sql", "SET password = 'senha-de-producao-123';\n")
+
+    context = collect_context(tmp_path)
+    findings = SecurityAnalyzer(runner=lambda *_: (127, "", "")).run(context)
+
+    assert [finding.file for finding in findings] == ["db/002.sql"]
+    assert "senha-de-producao-123" not in findings[0].evidence
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "max_bytes"),
+    [
+        ("large.py", b"password = 'valor-ficticio-123'\n", 1),
+        ("blob.py", b"\x00password = 'valor-ficticio-123'\n", 1_000_000),
+    ],
+)
+def test_repository_without_eligible_text_is_not_scanned(
+    tmp_path: Path, name: str, content: bytes, max_bytes: int
+) -> None:
+    (tmp_path / name).write_bytes(content)
+    context = collect_context(tmp_path, max_file_bytes=max_bytes)
+
+    assert context.text_files == ()
+    assert SecurityAnalyzer()._scan_secrets(context) == []
+
+
+def test_hand_built_context_still_scans_python_files(tmp_path: Path) -> None:
+    source = tmp_path / "app.py"
+    source.write_text("password = 'valor-ficticio-123'\n", encoding="utf-8")
+    context = AnalysisContext(root=tmp_path, python_files=(source,))
+
+    assert [item.file for item in SecurityAnalyzer()._scan_secrets(context)] == ["app.py"]

@@ -43,6 +43,20 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ignora um diretório (nome em qualquer nível ou caminho relativo); repetível",
     )
     review.add_argument(
+        "--tool",
+        action="append",
+        default=[],
+        metavar="NOME",
+        help="Roda uma ferramenta externa que emite SARIF (semgrep, trivy); repetível",
+    )
+    review.add_argument(
+        "--sarif-input",
+        action="append",
+        default=[],
+        metavar="ARQUIVO",
+        help="Agrega um SARIF já gerado por outra ferramenta; repetível",
+    )
+    review.add_argument(
         "--show-false-positives",
         action="store_true",
         help="Lista cada provável falso positivo no relatório Markdown, em vez de agrupá-los",
@@ -71,6 +85,9 @@ def main(argv: list[str] | None = None) -> int:
                 run_tests=args.run_tests,
                 allow_network_audit=args.network_pip_audit,
                 enabled_analyzers=settings.analyzers,
+                enabled_tools=settings.tools + tuple(args.tool),
+                sarif_inputs=settings.sarif_inputs + tuple(args.sarif_input),
+                max_file_bytes=settings.max_file_bytes,
                 max_findings=settings.max_findings,
                 max_evidence_chars=settings.max_evidence_chars,
                 timeout_seconds=settings.tool_timeout_seconds,

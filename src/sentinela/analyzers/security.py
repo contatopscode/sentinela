@@ -23,6 +23,63 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+SECRET_MARKER = "[SEGREDO:mascarado]"
+
+# Mensagem de ferramenta externa é texto livre, e aqui mascarar demais é melhor do
+# que vazar. A palavra-chave vale no meio ou no fim de um identificador composto
+# (DB_PASSWORD, AWS_SECRET_ACCESS_KEY, secret_key), por isso não há `\b` antes dela.
+# Os quantificadores têm teto: a mensagem pode refletir o repositório analisado, e
+# repetições abertas custam tempo quadrático em texto longo.
+_KEYWORD = (
+    r"(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|pwd|token"
+    r"|senha|credencial|credential)[\w.-]{0,64}"
+)
+_QUOTED = r"\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`"
+# Fecha aspas e colchetes em volta do nome: "password": x, environ["TOKEN"] = x.
+_AFTER_KEYWORD = r"[\"'`\]]{0,2}"
+
+_FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
+    # Atribuição com "=": qualquer valor, de qualquer tamanho.
+    re.compile(
+        rf"(?i){_KEYWORD}{_AFTER_KEYWORD}\s{{0,64}}(?::=|=>|={{1,3}})\s{{0,64}}({_QUOTED}|\S+)"
+    ),
+    # Com ":" ou palavras no meio ("senha fixa: valor"): prosa curta como
+    # "password: use env" continua legível; dígito, 8+ caracteres ou fim de texto não.
+    re.compile(
+        rf"(?i){_KEYWORD}{_AFTER_KEYWORD}(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"
+        rf"({_QUOTED}|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"
+    ),
+    # Valor entre aspas sem separador ("hardcoded password 'valor'").
+    re.compile(rf"(?i){_KEYWORD}[^\n:='\"]{{0,20}}['\"]([^'\"\n]{{8,}})['\"]"),
+)
+
+
+def _mask_value(match: re.Match[str]) -> str:
+    """Troca só o trecho do valor; um replace apagaria repetições fora dele."""
+    whole, offset = match.group(0), match.start()
+    return whole[: match.start(1) - offset] + SECRET_MARKER + whole[match.end(1) - offset :]
+
+
+def mask_secrets(text: str) -> str:
+    """Mascara valores de segredo em texto livre, preservando o contexto da frase.
+
+    As regras do analisador cobrem formas que o mascaramento genérico não pega,
+    e o texto de ferramentas externas pode trazer o valor junto da descrição.
+    """
+    masked = text
+    for pattern in _FREE_TEXT_SECRETS:
+        masked = pattern.sub(_mask_value, masked)
+    for label, pattern in _SECRET_PATTERNS:
+
+        def replacement(match: re.Match[str], current: str = label) -> str:
+            if match.groups():
+                return match.group(0).replace(match.group(1), SECRET_MARKER)
+            return f"[SEGREDO:{current}]"
+
+        masked = pattern.sub(replacement, masked)
+    return mask_text(masked)
+
+
 class SecurityAnalyzer:
     name = "security"
 
@@ -38,7 +95,12 @@ class SecurityAnalyzer:
 
     def _scan_secrets(self, context: AnalysisContext) -> list[Finding]:
         findings: list[Finding] = []
-        for path in (*context.python_files, *context.script_files):
+        # text_files cobre qualquer linguagem, mesmo vazio; None é o contexto montado
+        # à mão, que segue valendo com as fontes Python e script.
+        files = context.text_files
+        if files is None:
+            files = (*context.python_files, *context.script_files)
+        for path in files:
             try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
