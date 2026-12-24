@@ -29,7 +29,9 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
         "performance": PerformanceAnalyzer(_warning_runner(tools_warnings)),
     }
     for name in context.enabled_analyzers:
-        analyzer = factories[name]
+        analyzer = factories.get(name)
+        if analyzer is None:
+            raise ValueError(f"Analisador desconhecido: {name}")
         analyzers.append(analyzer)
         commands = {"qa": ("pytest",), "security": ("bandit",), "performance": ("radon",)}
         for executable in commands[name]:

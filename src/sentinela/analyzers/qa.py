@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 from dataclasses import replace
 from pathlib import Path
+from time import monotonic
 
 from sentinela.analyzers.base import CommandRunner
 from sentinela.analyzers.commands import ToolUnavailableError, run_command
@@ -50,6 +51,7 @@ class QAAnalyzer:
                 context,
                 coverage_file=Path(temp_dir) / ".coverage",
             )
+            started = monotonic()
             try:
                 code, stdout, _ = self.runner(command, command_context)
             except ToolUnavailableError:
@@ -63,11 +65,18 @@ class QAAnalyzer:
             durations = _parse_durations(stdout)
 
             if code != 0:
-                try:
-                    retry_code, retry_stdout, _ = self.runner(command, command_context)
-                except TimeoutError:
-                    retry_code = 124
-                    retry_stdout = ""
+                # A repetição para caçar teste instável não pode dobrar o tempo
+                # da etapa: ela só roda com o orçamento que sobrou.
+                remaining = context.timeout_seconds - (monotonic() - started)
+                if remaining <= 0:
+                    retry_code, retry_stdout = code, ""
+                else:
+                    retry_context = replace(command_context, timeout_seconds=max(1, int(remaining)))
+                    try:
+                        retry_code, retry_stdout, _ = self.runner(command, retry_context)
+                    except TimeoutError:
+                        retry_code = 124
+                        retry_stdout = ""
                 durations = _parse_durations(retry_stdout or stdout)
                 if retry_code == 0:
                     findings.append(

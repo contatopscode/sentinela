@@ -23,11 +23,16 @@ class FakeClassifier:
 
 
 def _is_known_false_positive(finding: Finding) -> bool:
+    """Separa material de demonstração de código de produção.
+
+    A marcação de exemplo precisa vir do caminho do arquivo. Procurar a palavra
+    no texto da evidência suprime achados reais: basta um comentário com a
+    palavra, ou um valor de segredo que a contenha, para o classificador
+    descartar um segredo de verdade.
+    """
     path = finding.file.lower()
-    evidence = finding.evidence.lower()
     return (
         finding.rule in {"B101", "B404"}
         or path.startswith(("tests/", "test_"))
         or "example" in path
-        or "example" in evidence
     )

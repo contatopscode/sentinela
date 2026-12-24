@@ -44,7 +44,7 @@ class PerformanceAnalyzer:
                     )
                 )
         try:
-            code, stdout, _ = self.runner(["radon", "cc", "-j", "-n", "C", "."], context)
+            code, stdout, _ = self.runner(_radon_command(context), context)
         except (ToolUnavailableError, TimeoutError):
             return findings
         if code not in {0, 1}:
@@ -87,6 +87,31 @@ class PerformanceAnalyzer:
                     )
                 )
         return findings
+
+
+def _radon_command(context: AnalysisContext) -> list[str]:
+    """Repasse ao Radon as mesmas exclusões que o coletor aplica.
+
+    O Radon aceita -i para ignorar diretórios pelo nome, em qualquer nível, e -e
+    para excluir caminhos por glob ancorado na raiz. São as mesmas duas regras
+    que o coletor usa; sem elas o Radon varre node_modules, .git e venvs e
+    reporta achados em arquivos que o resto do Sentinela já considera fora.
+    """
+    nomes = [entry.strip("/") for entry in context.excludes if "/" not in entry]
+    caminhos = [entry.strip("/") for entry in context.excludes if "/" in entry]
+    globs = [f"{caminho}/*" for caminho in caminhos]
+    for nome in nomes:
+        # O Radon só guarda um -i e um -e, cada um com lista separada por
+        # vírgula: os nomes de arquivo entram como "nome" e "*/nome".
+        globs.append(nome)
+        globs.append(f"*/{nome}")
+    command = ["radon", "cc", "-j", "-n", "C"]
+    if nomes:
+        command.extend(["-i", ",".join(nomes)])
+    if globs:
+        command.extend(["-e", ",".join(globs)])
+    command.append(".")
+    return command
 
 
 def has_nested_loops(source: str) -> list[tuple[int, str]]:

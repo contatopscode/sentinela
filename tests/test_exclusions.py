@@ -57,6 +57,20 @@ def test_is_excluded(relative: str, excluded: bool) -> None:
     assert is_excluded(Path(relative), DEFAULT_EXCLUDES) is excluded
 
 
+def test_exclusao_de_arquivo_alcanca_o_arquivo_e_nao_so_o_diretorio(tmp_path: Path) -> None:
+    """Um nome simples exclui o arquivo com esse nome, em qualquer nivel."""
+    nested = tmp_path / "pkg" / "setup.py"
+    nested.parent.mkdir(parents=True, exist_ok=True)
+    nested.write_text("y = 2\n", encoding="utf-8")
+    (tmp_path / "setup.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "pkg" / "keep.py").write_text("z = 3\n", encoding="utf-8")
+
+    context = collect_context(tmp_path, extra_excludes=("setup.py",))
+    found = {path.relative_to(context.root).as_posix() for path in context.python_files}
+
+    assert found == {"pkg/keep.py"}
+
+
 def test_bandit_receives_the_same_exclusions(tmp_path: Path) -> None:
     context = collect_context(tmp_path, extra_excludes=("legacy",))
     command = _bandit_command(context)

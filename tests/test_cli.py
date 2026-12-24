@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 from sentinela.cli import main
 
@@ -10,6 +11,16 @@ def test_help_returns_success(capsys) -> None:
         assert exc.code == 0
 
     assert "review" in capsys.readouterr().out
+
+
+def test_no_command_shows_help_and_fails(capsys) -> None:
+    assert main([]) == 2
+    assert "review" in capsys.readouterr().err
+
+
+def test_review_with_unknown_path_fails_cleanly(tmp_path: Path, capsys) -> None:
+    assert main(["review", str(tmp_path / "nao-existe")]) == 2
+    assert "sentinela:" in capsys.readouterr().err
 
 
 def test_version_command(capsys) -> None:

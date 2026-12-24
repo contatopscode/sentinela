@@ -94,6 +94,10 @@ class OpenAIClassifier:
                 )
             except ValueError:
                 continue
+            except Exception as exc:
+                if _is_provider_error(exc):
+                    raise RuntimeError(f"Falha ao consultar o provedor do modelo: {exc}") from exc
+                raise
             usage = getattr(response, "usage", None)
             if usage is not None:
                 self.input_tokens += int(getattr(usage, "input_tokens", 0) or 0)
@@ -108,13 +112,28 @@ class OpenAIClassifier:
                 ]
         return [
             Decision(
-                finding_id=item.id,
+                # O fallback precisa devolver o ID original do achado, e não o ID
+                # redigido que foi enviado ao provedor.
+                finding_id=id_map[item.id],
                 severity=item.raw_severity,
                 confidence=0,
                 classified=False,
             )
             for item in safe_findings
         ]
+
+
+def _is_provider_error(exc: BaseException) -> bool:
+    """Diz se a falha veio do SDK do provedor: rede, limite de taxa ou status.
+
+    Erros do SDK não descendem de OSError, RuntimeError nem ValueError, então
+    passavam direto pelo tratamento da CLI e saíam como traceback cru.
+    """
+    try:
+        from openai import OpenAIError
+    except ImportError:
+        return False
+    return isinstance(exc, OpenAIError)
 
 
 def _valid_decision_ids(decisions: list[Decision], expected: list[str]) -> bool:
