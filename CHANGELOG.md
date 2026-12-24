@@ -8,6 +8,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Gatilho de bloqueio: `--fail-on` (ou `SENTINELA_FAIL_ON`) faz o `review` sair com código 1 quando há achado novo com a severidade mínima, sem contar falsos positivos; com o gate ligado, relatório truncado por `SENTINELA_MAX_FINDINGS` também reprova (fail-closed). O padrão continua sendo sair com 0.
+- Baseline de achados conhecidos: `--write-baseline` grava os achados atuais (sem título nem evidência) e `--baseline` (ou `SENTINELA_BASELINE`) os desconsidera no bloqueio. Baseline ausente ou inválido é erro, com código 2.
+- Receita de hook `pre-push` no README para projetos analisados.
 - QA agnóstico de linguagem: `--run-tests` detecta e roda o que o projeto declara, `pytest` (arquivo `test_*.py`/`*_test.py` ou configuração na raiz) e `npm test` (cada `package.json` com `scripts.test`, sem repetir pacotes abaixo de outro que já o declara). Achados da suíte npm apontam para o `package.json`, e não há cobertura nem duração para ela.
 - Auditoria de dependências para Python (`requirements*.txt` em modo congelado, sem executar pip, e `pyproject.toml` com `[project].dependencies`) e Node (`package-lock.json`, com `npm audit`), ativada por `--network-audit` (`--network-pip-audit` continua aceito). Os achados apontam para o manifesto, e falha, timeout ou ferramenta ausente viram aviso.
 - Na auditoria de dependências, `requirements*.txt` com inclusão `-r`/`--requirement` é recusado com aviso (o modo congelado não a lê), manifesto Python ilegível ou acima do limite de leitura gera aviso, os auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, e nomes de pacote e IDs de vulnerabilidade vindos deles que pareçam segredo ou fujam do formato esperado (PYSEC, CVE, GHSA, OSV; nomes PEP 503 e npm) viram um identificador opaco com prefixo `~` e hash, sem colidir com valores literais.

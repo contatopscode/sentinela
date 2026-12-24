@@ -69,6 +69,42 @@ No Markdown, prováveis falsos positivos aparecem agrupados por regra; use `--sh
 
 Ambientes virtuais, `node_modules`, caches e `.git` ficam fora da análise. Para ignorar outros diretórios, use `--exclude CAMINHO` (repetível) ou `SENTINELA_EXCLUDE` (lista separada por vírgulas). Um nome simples vale em qualquer nível; um caminho com `/` é comparado a partir da raiz.
 
+### Bloqueio e baseline
+
+Por padrão a revisão só informa e sai com código 0. `--fail-on SEVERIDADE` (`critical`, `high`, `medium`, `low` ou `info`) reprova a execução quando há achado novo com essa severidade ou maior:
+
+```bash
+sentinela review . --write-baseline base.json            # grava os achados atuais
+sentinela review . --fail-on high --baseline base.json   # reprova só o que for novo
+```
+
+- `SENTINELA_FAIL_ON` e `SENTINELA_BASELINE` fazem o mesmo por ambiente; a opção vence a variável, e `--fail-on none` desliga o bloqueio.
+- Códigos de saída: `0` revisão feita e gate aprovado (ou desligado); `1` há achado novo; `2` erro de uso ou operacional (caminho, configuração, baseline ilegível ou acima de `SENTINELA_MAX_FILE_BYTES`, falha ao gravar baseline ou SARIF).
+- Achado novo é o que está fora do baseline; sem baseline, todos contam. Achado marcado como falso positivo pelo classificador não bloqueia.
+- O baseline identifica cada achado pelo id, que em várias regras inclui a linha: se a linha mudar, o achado pode voltar a bloquear.
+- O arquivo guarda só id, analisador, regra, arquivo e linha, nunca título nem evidência. `--write-baseline` prevalece sobre `--baseline` na mesma execução.
+- Falha de analisador, ferramenta externa ou SARIF vira aviso no relatório e não reprova. Se o teto `SENTINELA_MAX_FINDINGS` (padrão 200) truncar o relatório, o gate reprova com código 1 em vez de avaliar uma lista incompleta: aumente o teto ou reduza o ruído com `--exclude`.
+
+#### Hook pre-push
+
+Para bloquear o `git push` de um projeto analisado, crie o baseline uma vez, na raiz dele:
+
+```bash
+sentinela review . --write-baseline .git/sentinela-baseline.json
+```
+
+Depois crie o hook (se já existir um `pre-push`, acrescente o comando a ele em vez de sobrescrever):
+
+```sh
+cat > .git/hooks/pre-push <<'EOF'
+#!/bin/sh
+sentinela review . --fail-on high --baseline .git/sentinela-baseline.json
+EOF
+chmod +x .git/hooks/pre-push
+```
+
+O hook roda na raiz do repositório e analisa os arquivos como estão no disco, não os commits enviados. Não inclua `--run-tests` nem `--network-audit`: executar testes e acessar a rede não devem acontecer num gatilho automático. O que fica em `.git/` não é versionado; para versionar o baseline, use outro caminho. Em worktrees e submódulos `.git` é um arquivo, então também é preciso outro caminho.
+
 ### GitHub Action
 
 A Action local publica um único comentário por Pull Request e o atualiza a cada execução. Em PRs de forks, sem permissão de escrita, o relatório fica apenas no resumo do job. O workflow que a chama precisa conceder apenas as permissões indicadas no plano: `contents: read` e `pull-requests: write`.

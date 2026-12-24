@@ -8,6 +8,7 @@
 4. O limite global de achados é aplicado. O classificador fake preserva severidade e aplica regras simples de falsos positivos.
 5. A integração OpenAI, quando explicitamente selecionada, mascara e limita texto, envia o lote pela SDK oficial e valida o objeto de resposta contra `DecisionBatch`.
 6. O relatório pode ser Markdown, JSON ou SARIF. Trechos de evidência não são incluídos na saída SARIF.
+7. `gate.py` é a fronteira entre a revisão e o código de saída. Falsos positivos ficam fora e vale a severidade da decisão; `--fail-on` reprova achado fora do baseline no limiar ou acima. Saída 0: revisão feita e gate aprovado ou desligado; 1: gate reprovado; 2: erro de uso ou operacional. Com o gate ligado, relatório truncado pelo teto de achados também reprova (fail-closed), porque a lista avaliada está incompleta. O baseline guarda id, analisador, regra, arquivo e linha, sem título nem evidência.
 
 ## Contratos
 
