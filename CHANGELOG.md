@@ -23,6 +23,18 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Exclusões passam a valer só sobre o caminho relativo à raiz analisada; antes, uma pasta `venv` acima do projeto fazia todos os arquivos serem ignorados.
 - O Bandit recebe as mesmas exclusões do coletor; antes varria a raiz inteira.
 - `sentinela eval` explica que o eval só existe em um clone do repositório, em vez de falhar com erro de arquivo.
+- Segredo não vaza mais no relatório: o título que o Bandit devolve e o resto da linha da evidência passam pelo mascaramento do projeto. Antes, uma senha embutida aparecia no Markdown, no JSON e no SARIF, e a GitHub Action publicava o Markdown como comentário de PR.
+- O teto de achados ordena por severidade antes de truncar. Antes, a janela era preenchida pelo analisador mais rápido e os achados graves eram descartados: com o teto em 12, o relatório mostrava 12 achados informativos e nenhum dos 18 graves.
+- O classificador `fake` só marca exemplo pelo caminho do arquivo. Procurar a palavra na evidência descartava segredos reais, por exemplo um valor que contém `EXAMPLE`.
+- O Radon recebe as mesmas exclusões do coletor. Antes varria `node_modules`, `.git` e ambientes virtuais e reportava achados em arquivos que o resto do Sentinela já considerava fora.
+- Erro de rede, limite de taxa ou status do provedor do modelo sai como `sentinela: ...` com código 2, em vez de traceback cru.
+- Cache hit não consome o teto de custo: um lote inteiro servido do cache não custa dinheiro e não pode ser cortado pelo orçamento.
+- A chave do cache cobre todo o texto enviado ao provedor. Com `SENTINELA_MAX_EVIDENCE_CHARS` acima de 1000, dois achados que só diferem depois desse limite podiam compartilhar a mesma decisão.
+- O fallback do classificador devolve o ID original do achado, e não o ID redigido enviado ao provedor.
+- `--exclude` alcança um arquivo pelo nome, e não só um diretório; antes `--exclude setup.py` não tinha efeito nenhum.
+- A repetição da suíte QA para caçar teste instável roda só com o tempo restante da etapa, e não com um timeout inteiro novo.
+- `sentinela` sem comando mostra o uso e sai com código 2, em vez de imprimir nada e parecer que a revisão foi feita.
+- Analisador desconhecido vira mensagem de erro, e não `KeyError` cru.
 
 ## [0.2.0] - 2026-11-20
 
