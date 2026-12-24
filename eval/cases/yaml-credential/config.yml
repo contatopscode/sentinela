@@ -1,0 +1,3 @@
+database:
+  host: db.internal
+  password: supersecret123

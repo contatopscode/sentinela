@@ -103,7 +103,7 @@ Na CLI, `--sarif-output ARQUIVO` grava o SARIF junto com o relatório principal,
 ## Analisadores
 
 - **QA:** só roda pytest com `--run-tests`; tenta uma repetição para identificar falhas instáveis e registra arquivos alterados sem linhas cobertas quando `pytest-cov` está instalado.
-- **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`); usa Bandit se instalado. `pip-audit` consulta advisories apenas quando explicitamente autorizado na CLI.
+- **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`), incluindo formas sem aspas de `.env`, YAML e INI (`CHAVE=valor`, `chave: valor`) e de SQL (`PASSWORD 'valor'`). A evidência desses achados é só o marcador, sem o conteúdo da linha; referências e placeholders são ignorados (prefixo como `dev-` ou `test-` só conta quando o valor é uma frase de três ou mais palavras minúsculas, sem número) e, em código-fonte, valor sem aspas só conta se tiver número. Usa Bandit se instalado. `pip-audit` consulta advisories apenas quando explicitamente autorizado na CLI.
 - **Performance:** detecta laços aninhados como heurística, usa Radon para complexidade e mede duração de testes durante a execução QA autorizada.
 
 Ferramentas externas ausentes não interrompem os outros analisadores; o relatório mostra avisos. Os analisadores podem ser selecionados por `SENTINELA_ANALYZERS` com uma lista separada por vírgulas (`qa,security,performance`).
@@ -133,7 +133,7 @@ As decisões do modelo podem ser guardadas em cache SQLite local em `~/.cache/se
 
 ## Avaliação
 
-`eval/` contém 25 casos sintéticos de código (Python e TypeScript), um gabarito e uma execução offline com ferramentas estáticas e o classificador fake. Na execução validada neste ambiente, os analisadores encontraram os resultados esperados nos 25 casos (precisão e cobertura do conjunto: 1,00), com custo externo zero. Latência e percentis são medidos a cada execução por `python eval/run_eval.py`.
+`eval/` contém 29 casos sintéticos de código (Python, TypeScript, SQL, YAML e `.env`), um gabarito e uma execução offline com ferramentas estáticas e o classificador fake. Na execução validada neste ambiente, os analisadores encontraram os resultados esperados nos 29 casos (precisão e cobertura do conjunto: 1,00), com custo externo zero. Latência e percentis são medidos a cada execução por `python eval/run_eval.py`.
 
 O conjunto é pequeno e criado para validar o fluxo local; não representa uma avaliação independente de desempenho em repositórios reais nem mede qualidade de um modelo remoto. O JEV e o explicador ficaram fora desta versão: não há adaptador baseado em documentação verificada para o JEV, e o explicador é opcional no plano.
 
