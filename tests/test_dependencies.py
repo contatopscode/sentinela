@@ -271,8 +271,8 @@ def test_npm_findings_are_parsed() -> None:
         "npm-5",
         "npm-6",
         "npm-7",
-        "npm-advisory-" + _hash("texto inválido!"),
-        "npm-advisory-10",
+        "~npm-advisory-" + _hash("texto inválido!"),
+        "~npm-position-10",
     ]
     assert [finding.raw_severity for finding in findings] == [
         Severity.CRITICAL,
@@ -548,18 +548,19 @@ def test_manifest_above_the_read_limit_warns(tmp_path: Path, name: str) -> None:
 
 _GITHUB_LIKE = "ghp_" + "A" * 36
 _ASSIGNMENT = 'token = "valor_secreto_1234"'
+_OPAQUE_SECRET = "sk-exampleSecret9876"
 
 
-@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT])
-def test_pip_audit_identifiers_are_sanitized(secret: str) -> None:
-    other = secret.replace("A", "B").replace("1234", "5678")
+@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT, _OPAQUE_SECRET])
+def test_pip_audit_identifiers_are_sanitized(tmp_path: Path, secret: str) -> None:
+    other = secret.replace("A", "B").replace("1234", "5678").replace("9876", "4321")
     payload = json.dumps(
         {
             "dependencies": [
                 {
                     "name": name,
-                    "version": secret,
-                    "vulns": [{"id": name, "fix_versions": [secret]}],
+                    "version": "1.0.0",
+                    "vulns": [{"id": name, "fix_versions": ["1.0.1"]}],
                 }
                 for name in (secret, secret, other)
             ]
@@ -569,21 +570,23 @@ def test_pip_audit_identifiers_are_sanitized(secret: str) -> None:
     findings, _ = parse_pip_audit(payload, "requirements.txt")
 
     assert [finding.rule for finding in findings] == [
-        f"vuln-{_hash(secret)}",
-        f"vuln-{_hash(other)}",
+        f"~vuln-{_hash(secret)}",
+        f"~vuln-{_hash(other)}",
     ]
     assert findings[0].id == (
-        f"pip-audit:requirements.txt:pkg-{_hash(secret)}:vuln-{_hash(secret)}"
+        f"pip-audit:requirements.txt:~pkg-{_hash(secret)}:~vuln-{_hash(secret)}"
     )
+    empty = review(collect_context(tmp_path, enabled_analyzers=("security",)))
+    report = empty.model_copy(update={"findings": tuple(findings)})
     for finding in findings:
-        serialized = finding.model_dump_json()
-        assert "A" * 36 not in serialized
-        assert "valor_secreto_1234" not in serialized
+        assert secret not in finding.model_dump_json()
+    for serialized in (report.model_dump_json(), sarif.render(report)):
+        assert secret not in serialized
 
 
-@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT])
+@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT, _OPAQUE_SECRET])
 def test_npm_audit_identifiers_are_sanitized(tmp_path: Path, secret: str) -> None:
-    advisory = {"source": secret, "title": secret, "range": secret, "url": ""}
+    advisory = {"source": secret, "title": "falha", "range": "<1.0.0", "url": ""}
     payload = json.dumps({"vulnerabilities": {secret: {"via": [advisory, advisory]}}})
     _write(tmp_path, "package-lock.json", "{}")
 
@@ -591,8 +594,77 @@ def test_npm_audit_identifiers_are_sanitized(tmp_path: Path, secret: str) -> Non
     empty = review(collect_context(tmp_path, enabled_analyzers=("security",)))
     report = empty.model_copy(update={"findings": (finding,)})
 
-    assert finding.rule == f"npm-advisory-{_hash(secret)}"
-    assert finding.id == f"npm-audit:package-lock.json:pkg-{_hash(secret)}:{finding.rule}"
+    assert finding.rule == f"~npm-advisory-{_hash(secret)}"
+    assert finding.id == f"npm-audit:package-lock.json:~pkg-{_hash(secret)}:{finding.rule}"
     for serialized in (finding.model_dump_json(), report.model_dump_json(), sarif.render(report)):
-        assert "A" * 36 not in serialized
-        assert "valor_secreto_1234" not in serialized
+        assert secret not in serialized
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("PYSEC-2021-142", "PYSEC-2021-142"),
+        ("cve-2020-14343", "CVE-2020-14343"),
+        ("GHSA-8q59-q68h-6hv4", "GHSA-8Q59-Q68H-6HV4"),
+        ("OSV-2021-1234", "OSV-2021-1234"),
+        (_OPAQUE_SECRET, f"~vuln-{_hash(_OPAQUE_SECRET)}"),
+    ],
+)
+def test_pip_audit_advisory_ids_follow_known_formats(raw: str, expected: str) -> None:
+    payload = json.dumps(
+        {
+            "dependencies": [
+                {"name": "pyyaml", "version": "5.3.1", "vulns": [{"id": raw}]},
+            ]
+        }
+    )
+
+    findings, _ = parse_pip_audit(payload, "requirements.txt")
+
+    assert findings[0].rule == expected
+
+
+def test_pip_audit_hash_fallback_does_not_collide_with_literal_package() -> None:
+    bad = "bad name"
+    literal = f"pkg-{_hash(bad)}"
+    opaque_literal = f"~pkg-{_hash(bad)}"
+    payload = json.dumps(
+        {
+            "dependencies": [
+                {"name": bad, "version": "1", "vulns": [{"id": "PYSEC-2021-142"}]},
+                {"name": literal, "version": "2", "vulns": [{"id": "PYSEC-2021-142"}]},
+                {"name": opaque_literal, "version": "3", "vulns": [{"id": "PYSEC-2021-142"}]},
+            ]
+        }
+    )
+
+    findings, _ = parse_pip_audit(payload, "requirements.txt")
+
+    assert [finding.title for finding in findings] == [
+        f"Vulnerabilidade reportada em ~pkg-{_hash(bad)}",
+        f"Vulnerabilidade reportada em {literal}",
+        f"Vulnerabilidade reportada em ~pkg-{_hash(opaque_literal)}",
+    ]
+    assert len({finding.id for finding in findings}) == 3
+
+
+def test_npm_audit_hash_fallback_does_not_collide_with_literal_package() -> None:
+    bad = "bad name"
+    literal = f"pkg-{_hash(bad)}"
+    advisory = {"source": 1, "title": "falha", "url": ""}
+    payload = json.dumps(
+        {
+            "vulnerabilities": {
+                bad: {"via": [advisory]},
+                literal: {"via": [advisory]},
+            }
+        }
+    )
+
+    findings = parse_npm_audit(payload, "package-lock.json")
+
+    assert [finding.title for finding in findings] == [
+        f"Vulnerabilidade em ~pkg-{_hash(bad)}: falha",
+        f"Vulnerabilidade em {literal}: falha",
+    ]
+    assert len({finding.id for finding in findings}) == 2

@@ -31,8 +31,16 @@ _NPM_SEVERITIES = {
     "info": Severity.INFO,
 }
 _GHSA = re.compile(r"(?i)GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}")
-_SAFE_SOURCE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
-_SAFE_COMPONENT = re.compile(r"[A-Za-z0-9@][A-Za-z0-9._/@+-]{0,127}")
+# IDs de vulnerabilidade conhecidos dos serviços usados pelo pip-audit (PyPI e OSV).
+_PIP_ADVISORY = re.compile(
+    r"(?i)(?:PYSEC-\d{4}-\d+|CVE-\d{4}-\d{4,}|GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}"
+    r"|OSV-\d{4}-\d+)"
+)
+# Formatos esperados de nome de pacote (PEP 503 e npm). O "~" fica de fora para que
+# um identificador opaco nunca se confunda com um valor literal.
+_PIP_PACKAGE = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,212}[a-z0-9])?")
+_NPM_PACKAGE = re.compile(r"(?:@[a-z0-9][a-z0-9._-]{0,213}/)?[a-z0-9][a-z0-9._-]{0,213}")
+_MAX_PACKAGE = 214
 
 # Espelham o pip_requirements_parser, que o pip-audit usa: o que ele entende como
 # inclusão precisa ser visto aqui, inclusive a codificação declarada no arquivo.
@@ -274,11 +282,22 @@ def _digest(value: str) -> str:
     return sha256(value.encode("utf-8", "replace")).hexdigest()[:12]
 
 
-def _safe_component(value: str, fallback: str) -> str:
-    """Parte de `id`/`rule` vinda do auditor: o valor, se inofensivo, senão um hash dele."""
-    if mask_text(value, 128) == value and _SAFE_COMPONENT.fullmatch(value):
+def _safe_package(value: str, pattern: re.Pattern[str]) -> str:
+    """Nome de pacote no formato esperado, ou identificador opaco estável."""
+    if (
+        len(value) <= _MAX_PACKAGE
+        and pattern.fullmatch(value) is not None
+        and mask_text(value, _MAX_PACKAGE) == value
+    ):
         return value
-    return f"{fallback}-{_digest(value)}"
+    return f"~pkg-{_digest(value)}"
+
+
+def _safe_advisory_id(value: str) -> str:
+    """ID de vulnerabilidade em formato conhecido, ou identificador opaco estável."""
+    if _PIP_ADVISORY.fullmatch(value) is not None:
+        return value.upper()
+    return f"~vuln-{_digest(value)}"
 
 
 def parse_pip_audit(payload: str, manifest: str) -> tuple[list[Finding], int]:
@@ -307,10 +326,10 @@ def parse_pip_audit(payload: str, manifest: str) -> tuple[list[Finding], int]:
             fixes = vulnerability.get("fix_versions")
             if isinstance(fixes, list) and fixes:
                 evidence += f"; corrigido em: {', '.join(map(str, fixes))}"
-            safe_name = _safe_component(name, "pkg")
-            safe_id = _safe_component(identifier, "vuln")
+            safe_name = _safe_package(name, _PIP_PACKAGE)
+            safe_id = _safe_advisory_id(identifier)
             findings.setdefault(
-                (safe_name, safe_id),
+                (name, safe_id),
                 Finding(
                     id=f"pip-audit:{manifest}:{safe_name}:{safe_id}",
                     analyzer=Analyzer.SECURITY,
@@ -337,7 +356,7 @@ def parse_npm_audit(payload: str, manifest: str) -> list[Finding]:
     for package, entry in vulnerabilities.items():
         if not isinstance(entry, dict):
             continue
-        safe_package = _safe_component(package, "pkg")
+        safe_package = _safe_package(package, _NPM_PACKAGE)
         via = entry.get("via")
         for position, advisory in enumerate(via if isinstance(via, list) else []):
             if not isinstance(advisory, dict):
@@ -347,7 +366,7 @@ def parse_npm_audit(payload: str, manifest: str) -> list[Finding]:
             title = _safe_text(str(advisory.get("title") or "sem título"))
             affected = advisory.get("range") or entry.get("range") or "desconhecida"
             findings.setdefault(
-                (safe_package, rule),
+                (package, rule),
                 Finding(
                     id=f"npm-audit:{manifest}:{safe_package}:{rule}",
                     analyzer=Analyzer.SECURITY,
@@ -369,10 +388,8 @@ def _npm_rule(advisory: dict[str, object], position: int) -> str:
     if type(source) is int:
         return f"npm-{source}"
     if isinstance(source, str) and source:
-        if _SAFE_SOURCE.fullmatch(source) and mask_text(source, 64) == source:
-            return f"npm-{source}"
-        return f"npm-advisory-{_digest(source)}"
-    return f"npm-advisory-{position}"
+        return f"~npm-advisory-{_digest(source)}"
+    return f"~npm-position-{position}"
 
 
 def _dicts(value: object) -> Iterator[dict[str, object]]:
