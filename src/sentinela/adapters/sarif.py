@@ -57,7 +57,8 @@ def _relative_path(uri: str, root: Path) -> str:
     """Converte a URI do artefato em caminho relativo à raiz analisada."""
     if not uri:
         return ""
-    if uri.startswith("file://"):
+    from_url = uri.startswith("file://")
+    if from_url:
         parsed = urlparse(uri)
         raw = unquote(parsed.path)
         # Windows: file:///C:/x chega como /C:/x.
@@ -66,7 +67,9 @@ def _relative_path(uri: str, root: Path) -> str:
         candidate = Path(raw)
     else:
         candidate = Path(unquote(uri))
-    if not candidate.is_absolute():
+    # file:// é absoluta por definição: no Windows um caminho POSIX sem unidade
+    # (/opt/x) não passa em is_absolute() e precisa seguir para o cálculo abaixo.
+    if not from_url and not candidate.is_absolute():
         return candidate.as_posix()
     try:
         return candidate.resolve().relative_to(root).as_posix()
