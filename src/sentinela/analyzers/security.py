@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from sentinela.analyzers.base import CommandRunner
@@ -21,6 +22,128 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"(?i)\b(?:api[_-]?key|secret|password)\s*[:=]\s*['\"]([^'\"]{12,})['\"]"),
     ),
 )
+
+
+# Formas que a atribuição entre aspas acima não cobre: `.env`, YAML e INI com
+# `CHAVE=valor` ou `chave: valor` sem aspas, e SQL com `PASSWORD 'valor'`. A
+# palavra-chave pode estar no fim de um identificador (`DB_PASSWORD`), daí não usar
+# \b dos dois lados. Os filtros abaixo separam valor literal de referência,
+# placeholder e nome de campo.
+_LITERAL_KEYWORDS = (
+    r"api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
+    r"|secret|password|passwd|pwd|token|senha|credencial"
+)
+
+_PLACEHOLDER_HINTS = (
+    "example",
+    "exemplo",
+    "sample",
+    "fixture",
+    "fake",
+    "dummy",
+    "changeme",
+    "change-me",
+    "change_me",
+    "placeholder",
+    "replace",
+    "your-",
+    "your_",
+    "sua-",
+    "seu-",
+    "todo",
+)
+# O prefixo de ambiente sozinho não prova nada: o resto precisa ser uma frase de
+# palavras minúsculas e sem número, como em `dev-owner-password`.
+_ENVIRONMENT_PLACEHOLDER = re.compile(r"(?:dev|test|local|ci|demo)[-_][a-z]+(?:[-_.][a-z]+)+")
+# Aplicadas com `match`: interpolação, variável de ambiente, URL sem credencial e caminho.
+_REFERENCE = re.compile(
+    r".*\$[{(]|\$[A-Za-z_]\w*$|<[^>]*>$|\{.*\}$|%\w+%$"
+    r"|(?:process\.env|import\.meta\.env|os\.environ|env|secrets|vars|var|config|settings"
+    r"|self|this)\."
+    r"|https?://[^@]*$|(?:\.{1,2}|~)?/[a-z._-]+(?:[/:]|$)"
+)
+# Sem aspas, também é referência: chamada, índice, tag YAML e atributo pontuado.
+_BARE_REFERENCE = re.compile(r"[$<{\[(%*!&|>=]|[A-Za-z_][\w.]*[\[(]|[A-Za-z_]+(?:\.[A-Za-z_]+)+$")
+_CONSTANT_NAME = re.compile(r"[A-Z]+(?:_[A-Z]+)+")
+# Em código, "refresh_token" ou "confirmPassword" entre aspas é nome de campo.
+_FIELD_NAME = re.compile(r"[a-z]+(?:[_.:][a-z]+)+|[a-z]+(?:[A-Z][a-z]+)+")
+# Nestes arquivos o que vem sem aspas é expressão ou prosa, não um valor literal.
+_CODE_SUFFIX = re.compile(
+    r"\.(?:c|cc|cjs|cpp|cs|cts|dart|go|h|hpp|java|js|jsx|kt|md|mdx|mjs|mts|php|py|rb|rs|rst"
+    r"|scala|svelte|swift|tf|ts|tsx|vue)"
+)
+
+
+def _has_digit(value: str) -> bool:
+    return re.search(r"[0-9]", value) is not None
+
+
+def _placeholder_or_reference(value: str) -> bool:
+    lowered = value.lower()
+    return (
+        any(hint in lowered for hint in _PLACEHOLDER_HINTS)
+        or _ENVIRONMENT_PLACEHOLDER.fullmatch(value) is not None
+        or _REFERENCE.match(value) is not None
+        or _CONSTANT_NAME.fullmatch(value) is not None
+        # Preenchimento do tipo `xxxxxxxxxxxx` ou `************`.
+        or len(set(lowered)) <= 2
+    )
+
+
+def _literal_credential(match: re.Match[str], suffix: str) -> bool:
+    quote, value = match.groups()
+    if _placeholder_or_reference(value):
+        return False
+    if _CODE_SUFFIX.fullmatch(suffix):
+        if quote:
+            return _FIELD_NAME.fullmatch(value) is None
+        # Sem aspas em código (ex.: string de conexão), só um trecho com número.
+        token = re.match(r"[A-Za-z0-9+/=-]{12,}", value)
+        return token is not None and _has_digit(token.group(0))
+    return bool(quote) or _BARE_REFERENCE.match(value) is None
+
+
+def _sql_credential(match: re.Match[str], suffix: str) -> bool:
+    value = match.group(1)
+    if _placeholder_or_reference(value):
+        return False
+    # Fora de .sql, frase entre aspas sem número é prosa ("password 'must be ...'").
+    return suffix == ".sql" or _has_digit(value) or not any(char.isspace() for char in value)
+
+
+_LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str], str], bool]], ...] = (
+    (
+        "credential-literal",
+        re.compile(
+            r"(?i)(?<![A-Za-z0-9])(?:" + _LITERAL_KEYWORDS + r")(?![A-Za-z0-9])"
+            # Sem aspas, `;`, `,` e `&` separam o valor do próximo parâmetro.
+            r"""\s*[:=]\s*(['"])?((?(1)[^\s'"]|[^\s'",;&]){12,})"""
+        ),
+        _literal_credential,
+    ),
+    # SQL usa aspas simples e espaço: `PASSWORD 'valor'`. Só as palavras que
+    # aparecem em DDL, para que prosa do tipo "token 'reply-to-inbound'" não entre.
+    (
+        "sql-credential",
+        re.compile(
+            r"(?i)(?<![A-Za-z0-9])(?:password|passwd|pwd)(?![A-Za-z0-9])"
+            r"\s+'([^'\n]{12,})'"
+        ),
+        _sql_credential,
+    ),
+)
+
+
+def _match_secret(line: str, suffix: str) -> str | None:
+    """Primeira regra que casa com a linha; padrões literais exigem valor plausível."""
+    for rule, pattern in _SECRET_PATTERNS:
+        if pattern.search(line):
+            return rule
+    for rule, pattern, is_literal in _LITERAL_PATTERNS:
+        match = pattern.search(line)
+        if match and is_literal(match, suffix):
+            return rule
+    return None
 
 
 SECRET_MARKER = "[SEGREDO:mascarado]"
@@ -106,26 +229,23 @@ class SecurityAnalyzer:
             except OSError:
                 continue
             for number, line in enumerate(lines, start=1):
-                for rule, pattern in _SECRET_PATTERNS:
-                    match = pattern.search(line)
-                    if match:
-                        # O padrão que disparou é trocado pelo marcador; o resto da linha
-                        # passa por mask_text, que cobre credenciais que moram no mesmo
-                        # trecho e não casam com o padrão que disparou.
-                        masked = mask_text(pattern.sub("[SEGREDO:mascarado]", line))
-                        findings.append(
-                            Finding(
-                                id=f"{rule}:{path.relative_to(context.root).as_posix()}:{number}",
-                                analyzer=Analyzer.SECURITY,
-                                rule=rule,
-                                title="Possível segredo embutido no código",
-                                file=path.relative_to(context.root).as_posix(),
-                                line=number,
-                                evidence=masked[:500],
-                                raw_severity=Severity.HIGH,
-                            )
-                        )
-                        break
+                rule = _match_secret(line, path.suffix.lower())
+                if rule is None:
+                    continue
+                findings.append(
+                    Finding(
+                        id=f"{rule}:{path.relative_to(context.root).as_posix()}:{number}",
+                        analyzer=Analyzer.SECURITY,
+                        rule=rule,
+                        title="Possível segredo embutido no código",
+                        file=path.relative_to(context.root).as_posix(),
+                        line=number,
+                        # Só o marcador: qualquer resto da linha pode ser pedaço do
+                        # valor (ou outro segredo) que o padrão não delimitou.
+                        evidence=SECRET_MARKER,
+                        raw_severity=Severity.HIGH,
+                    )
+                )
         return findings
 
     def _bandit(self, context: AnalysisContext) -> list[Finding]:

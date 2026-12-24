@@ -49,3 +49,11 @@ cases:
     expected_rules: []
   - id: ts-ignored-artifacts
     expected_rules: []
+  - id: dotenv-secret
+    expected_rules: [credential-literal]
+  - id: yaml-credential
+    expected_rules: [credential-literal]
+  - id: sql-credential
+    expected_rules: [sql-credential]
+  - id: safe-config
+    expected_rules: []
