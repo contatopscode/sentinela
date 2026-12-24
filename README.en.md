@@ -103,10 +103,21 @@ On the CLI, `--sarif-output FILE` writes SARIF next to the main report without r
 ## Analyzers
 
 - **QA:** runs pytest only with `--run-tests`; retries once to identify flaky failures and reports changed files with no covered lines when `pytest-cov` is installed.
-- **Security:** detects local secret patterns with masked evidence in Python, JavaScript and TypeScript files (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`; not `.d.ts` or `*.min.*`) and uses Bandit when installed. `pip-audit` queries advisories only when explicitly enabled on the CLI.
+- **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`) and uses Bandit when installed. `pip-audit` queries advisories only when explicitly enabled on the CLI.
 - **Performance:** detects nested loops as a heuristic, uses Radon for complexity, and measures test durations during an authorized QA run.
 
 Missing external tools do not stop other analyzers; the report includes warnings. Select analyzers with the comma-separated `SENTINELA_ANALYZERS` variable (`qa,security,performance`).
+
+### External tools and SARIF
+
+Sentinela aggregates results from tools that emit SARIF 2.1.0 instead of reimplementing rules per language. Two inputs:
+
+- `--tool NAME` (repeatable) or `SENTINELA_TOOLS`, running a tool from the registry: `semgrep` and `trivy`. This is opt-in because those tools download rules or databases from the network and must be installed.
+- `--sarif-input FILE` (repeatable) or `SENTINELA_SARIF_INPUT`, aggregating an already generated SARIF file from any other tool.
+
+Each result becomes a finding with tool, rule, file, line and severity; accepted suppressions are dropped. When the rule declares no analyzer, tags define the area (security, performance or quality). The message goes through masking before becoming a title and the evidence stays empty. A missing tool or an unreadable SARIF becomes a warning without failing the rest of the review.
+
+Text files larger than `SENTINELA_MAX_FILE_BYTES` (default 1 MiB) and binary files are skipped by the secret scan.
 
 ## Classification and privacy
 

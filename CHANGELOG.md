@@ -15,6 +15,8 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Exclusões padrão para artefatos de front-end: `.next`, `.nuxt`, `.svelte-kit` e `.turbo`.
 - Integração com o code scanning do GitHub: inputs `upload-sarif` e `exclude` e output `sarif-file` na Action, além de um workflow que revisa o próprio repositório.
 - Opção `--sarif-output` para gravar o SARIF junto com o relatório principal.
+- Coletor agnóstico de linguagem: a varredura de segredos passa a olhar qualquer arquivo de texto (binários, declarações `.d.ts` e `*.min.*` ficam fora), com teto por arquivo em `SENTINELA_MAX_FILE_BYTES`; o contexto registra as linguagens detectadas.
+- Agregador de SARIF 2.1.0: `--sarif-input ARQUIVO` agrega um SARIF de qualquer ferramenta e `--tool NOME` (opt-in, registro com `semgrep` e `trivy`) executa ferramentas que o emitem. Mensagens externas passam por mascaramento de texto livre, e falha de ferramenta ou SARIF ilegível vira aviso.
 
 ### Alterado
 

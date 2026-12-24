@@ -103,10 +103,21 @@ Na CLI, `--sarif-output ARQUIVO` grava o SARIF junto com o relatório principal,
 ## Analisadores
 
 - **QA:** só roda pytest com `--run-tests`; tenta uma repetição para identificar falhas instáveis e registra arquivos alterados sem linhas cobertas quando `pytest-cov` está instalado.
-- **Segurança:** detecta padrões locais de segredos com evidência mascarada, em arquivos Python, JavaScript e TypeScript (`.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.mts`, `.cts`; sem `.d.ts` nem `*.min.*`); usa Bandit se instalado. `pip-audit` consulta advisories apenas quando explicitamente autorizado na CLI.
+- **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`); usa Bandit se instalado. `pip-audit` consulta advisories apenas quando explicitamente autorizado na CLI.
 - **Performance:** detecta laços aninhados como heurística, usa Radon para complexidade e mede duração de testes durante a execução QA autorizada.
 
 Ferramentas externas ausentes não interrompem os outros analisadores; o relatório mostra avisos. Os analisadores podem ser selecionados por `SENTINELA_ANALYZERS` com uma lista separada por vírgulas (`qa,security,performance`).
+
+### Ferramentas externas e SARIF
+
+O Sentinela agrega resultados de ferramentas que emitem SARIF 2.1.0 em vez de reimplementar regras para cada linguagem. Duas entradas:
+
+- `--tool NOME` (repetível) ou `SENTINELA_TOOLS`, executando uma ferramenta do registro: `semgrep` e `trivy`. É opt-in porque essas ferramentas baixam regras ou bases da rede e precisam estar instaladas.
+- `--sarif-input ARQUIVO` (repetível) ou `SENTINELA_SARIF_INPUT`, agregando um SARIF já gerado por qualquer outra ferramenta.
+
+Cada resultado vira um achado com ferramenta, regra, arquivo, linha e severidade; supressões aceitas são descartadas. Quando a regra não declara analisador, as tags definem a área (segurança, performance ou qualidade). A mensagem passa pelo mascaramento antes de virar título e a evidência fica vazia. Ferramenta ausente ou SARIF ilegível viram aviso, sem derrubar o restante da revisão.
+
+Arquivos de texto acima de `SENTINELA_MAX_FILE_BYTES` (padrão 1 MiB) e arquivos binários ficam fora da varredura de segredos.
 
 ## Classificação e privacidade
 
