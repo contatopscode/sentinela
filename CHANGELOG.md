@@ -13,10 +13,13 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Eval ampliado de 12 para 22 casos (segredos, SQL, YAML, TLS, controles negativos e regressão de exclusões), com métricas por regra.
 - Primeiro suporte a JavaScript e TypeScript: o coletor lista essas fontes (sem `.d.ts` nem `*.min.*`) e a varredura de segredos passa a cobri-las. Há 3 casos novos no eval (25 no total).
 - Exclusões padrão para artefatos de front-end: `.next`, `.nuxt`, `.svelte-kit` e `.turbo`.
+- Integração com o code scanning do GitHub: inputs `upload-sarif` e `exclude` e output `sarif-file` na Action, além de um workflow que revisa o próprio repositório.
+- Opção `--sarif-output` para gravar o SARIF junto com o relatório principal.
 
 ### Alterado
 
 - O coletor poda os diretórios excluídos antes de descer neles, em vez de listar tudo e filtrar depois, o que acelera repositórios com `node_modules`.
+- SARIF passa a incluir `$schema`, versão da ferramenta, descrições e ajuda das regras, `ruleIndex`, tags e `security-severity` nas regras de segurança. Achados sem arquivo viram notificações da execução, e achados de arquivo inteiro apontam para a linha 1.
 
 ### Corrigido
 
