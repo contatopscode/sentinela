@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 from sentinela.analyzers.commands import ToolUnavailableError
@@ -37,3 +38,37 @@ def test_qa_reports_timeout() -> None:
 
 def test_qa_skips_when_pytest_is_missing() -> None:
     assert _qa_with([ToolUnavailableError]) == []
+
+
+def test_qa_retry_respects_the_remaining_budget() -> None:
+    """A repetição não pode passar do tempo total da etapa de QA."""
+    chamadas: list[int] = []
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        chamadas.append(context.timeout_seconds)
+        time.sleep(0.05)
+        return 1, "", ""
+
+    context = AnalysisContext(root=Path("."), python_files=(), run_tests=True, timeout_seconds=2)
+
+    findings = QAAnalyzer(runner=runner).run(context)
+
+    assert len(chamadas) == 2
+    assert chamadas[1] < chamadas[0]
+    assert findings[0].rule == "qa-failure"
+
+
+def test_qa_retry_is_skipped_when_the_budget_is_gone() -> None:
+    """Sem tempo restante a repetição não roda, e a falha original é reportada."""
+    chamadas: list[int] = []
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        chamadas.append(context.timeout_seconds)
+        return 1, "", ""
+
+    context = AnalysisContext(root=Path("."), python_files=(), run_tests=True, timeout_seconds=0)
+
+    findings = QAAnalyzer(runner=runner).run(context)
+
+    assert len(chamadas) == 1
+    assert findings[0].rule == "qa-failure"
