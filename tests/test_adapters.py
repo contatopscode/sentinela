@@ -131,3 +131,60 @@ def test_tools_are_opt_in_and_validated(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("SENTINELA_TOOLS", "nao-existe")
     with pytest.raises(ValueError, match="ferramentas desconhecidas"):
         load_settings()
+
+
+def test_semgrep_receives_the_exclusions(tmp_path: Path) -> None:
+    command = ADAPTERS["semgrep"].command(tmp_path, ("node_modules", "src/gerado/"))
+
+    assert "--exclude=node_modules" in command
+    assert "--exclude=/src/gerado" in command
+    assert command[-1] == str(tmp_path)
+
+
+def test_trivy_receives_the_exclusions(tmp_path: Path) -> None:
+    command = ADAPTERS["trivy"].command(tmp_path, ("node_modules", "src/gerado/"))
+
+    for flag in ("--skip-dirs", "--skip-files"):
+        assert f"{flag}=node_modules" in command
+        assert f"{flag}=**/node_modules" in command
+        assert f"{flag}=src/gerado" in command
+        assert f"{flag}=**/src/gerado" not in command
+    assert command[-1] == str(tmp_path)
+
+
+@pytest.mark.parametrize("name", ["semgrep", "trivy"])
+def test_literal_entries_are_not_turned_into_globs(tmp_path: Path, name: str) -> None:
+    """O coletor compara literalmente; como glob, `[id]` excluiria a pasta `i`."""
+    command = ADAPTERS[name].command(tmp_path, ("app/[id]", "a,b", "*.log", "!x"))
+
+    assert command == ADAPTERS[name].command(tmp_path)
+
+
+def test_run_adapter_passes_and_enforces_the_exclusions(tmp_path: Path) -> None:
+    calls: list[list[str]] = []
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        calls.append(command)
+        return 0, _sarif(), ""
+
+    for entry in ("src", "app.ts", "src/app.ts"):
+        assert run_adapter(ADAPTERS["semgrep"], _context(tmp_path, excludes=(entry,)), runner) == []
+    assert "--exclude=src" in calls[0]
+    kept = run_adapter(ADAPTERS["semgrep"], _context(tmp_path, excludes=("lib/app.ts",)), runner)
+    assert [item.file for item in kept] == ["src/app.ts"]
+
+
+@pytest.mark.parametrize("name", ["semgrep", "trivy"])
+@pytest.mark.parametrize("code", [1, 2])
+def test_undocumented_exit_code_discards_valid_sarif(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, code: int
+) -> None:
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr(
+        "sentinela.orchestrator.run_command", lambda command, context: (code, _sarif(), "falha")
+    )
+
+    report = review(_context(tmp_path, enabled_tools=(name,)))
+
+    assert report.findings == ()
+    assert report.warnings == (f"Ferramenta {name} falhou: RuntimeError",)
