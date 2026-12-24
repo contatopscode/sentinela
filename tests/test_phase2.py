@@ -212,7 +212,30 @@ def test_finding_cap_reports_omitted_count() -> None:
     kept, warning = cap_findings([_finding("one"), _finding("two")], 1)
 
     assert [finding.id for finding in kept] == ["one"]
-    assert warning == "Achados limitados a 1; 1 foram omitidos."
+    assert warning == "Achados limitados a 1; 1 foram omitidos (os mais graves foram mantidos)."
+
+
+def test_finding_cap_keeps_the_most_severe_findings() -> None:
+    """O teto não pode descartar achado grave em favor de achado informativo."""
+    info = _finding("info").model_copy(update={"raw_severity": Severity.INFO})
+    low = _finding("low").model_copy(update={"raw_severity": Severity.LOW})
+    high = _finding("high").model_copy(update={"raw_severity": Severity.HIGH})
+    critical = _finding("critical").model_copy(update={"raw_severity": Severity.CRITICAL})
+
+    kept, warning = cap_findings([info, low, high, critical], 2)
+
+    assert [finding.id for finding in kept] == ["critical", "high"]
+    assert warning is not None
+
+
+def test_finding_cap_preserves_arrival_order_inside_the_same_severity() -> None:
+    primeiro = _finding("primeiro").model_copy(update={"raw_severity": Severity.HIGH})
+    segundo = _finding("segundo").model_copy(update={"raw_severity": Severity.HIGH})
+    info = _finding("info").model_copy(update={"raw_severity": Severity.INFO})
+
+    kept, _ = cap_findings([primeiro, segundo, info], 2)
+
+    assert [finding.id for finding in kept] == ["primeiro", "segundo"]
 
 
 def test_sarif_output_is_valid_and_does_not_include_evidence() -> None:
