@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 from sentinela.adapters.tools import ADAPTERS
 from sentinela.collector import DEFAULT_MAX_FILE_BYTES
+from sentinela.models import Severity
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,6 +34,8 @@ class Settings:
     cache_path: str | None = None
     passthrough_env: tuple[str, ...] = ()
     excludes: tuple[str, ...] = ()
+    fail_on: Severity | None = None
+    baseline: str | None = None
 
 
 _ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -83,6 +86,12 @@ def load_settings() -> Settings:
 
     raw_excludes = os.getenv("SENTINELA_EXCLUDE", "")
     excludes = tuple(part.strip() for part in raw_excludes.split(",") if part.strip())
+
+    raw_fail_on = os.getenv("SENTINELA_FAIL_ON", "").strip().lower()
+    accepted = tuple(severity.value for severity in Severity)
+    if raw_fail_on not in ("", "none", *accepted):
+        raise ValueError("SENTINELA_FAIL_ON deve ser um destes: none, " + ", ".join(accepted))
+    fail_on = None if raw_fail_on in ("", "none") else Severity(raw_fail_on)
 
     def decimal_setting(name: str) -> Decimal | None:
         raw = os.getenv(name)
@@ -138,4 +147,6 @@ def load_settings() -> Settings:
         cache_path=os.getenv("SENTINELA_CACHE_PATH") or None,
         passthrough_env=passthrough,
         excludes=excludes,
+        fail_on=fail_on,
+        baseline=os.getenv("SENTINELA_BASELINE", "").strip() or None,
     )
