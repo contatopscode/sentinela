@@ -47,3 +47,194 @@ def test_cli_accepts_both_network_audit_flags(arguments: list[str], expected: bo
     args = build_parser().parse_args(["review", ".", *arguments])
 
     assert args.network_audit is expected
+
+
+# Valor inventado, só para disparar a regra de segredo (severidade HIGH).
+_LINHA_COM_ACHADO = 'API_KEY = "nao-e-um-segredo-123"\n'
+_ID_DO_ACHADO = "generic-assignment:app.py:1"
+_MENSAGEM_DO_GATE = "sentinela: 1 achado(s) novo(s) com severidade mínima high.\n"
+
+
+@pytest.fixture
+def projeto(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    for name in (
+        "SENTINELA_FAIL_ON",
+        "SENTINELA_BASELINE",
+        "SENTINELA_CLASSIFIER",
+        "SENTINELA_TOOLS",
+        "SENTINELA_SARIF_INPUT",
+        "SENTINELA_EXCLUDE",
+        "SENTINELA_MAX_FILE_BYTES",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SENTINELA_ANALYZERS", "security")
+    root = tmp_path / "projeto"
+    root.mkdir()
+    (root / "app.py").write_text(_LINHA_COM_ACHADO, encoding="utf-8")
+    return root
+
+
+def _baseline(path: Path, *identifiers: str) -> str:
+    document = {"version": 1, "findings": [{"id": item} for item in identifiers]}
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return str(path)
+
+
+def test_sem_gate_o_achado_nao_muda_o_codigo_de_saida(projeto: Path, capsys) -> None:
+    assert main(["review", str(projeto)]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_fail_on_reprova_e_mantem_o_relatorio(projeto: Path, capsys) -> None:
+    assert main(["review", str(projeto), "--fail-on", "high"]) == 1
+
+    captured = capsys.readouterr()
+    assert "# Relatório Sentinela" in captured.out
+    assert captured.err == _MENSAGEM_DO_GATE
+
+
+def test_fail_on_acima_da_severidade_aprova(projeto: Path, capsys) -> None:
+    assert main(["review", str(projeto), "--fail-on", "critical"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("formato", ["json", "sarif"])
+def test_reprovacao_nao_contamina_o_stdout(projeto: Path, capsys, formato: str) -> None:
+    assert main(["review", str(projeto), "--fail-on", "high", "--format", formato]) == 1
+
+    assert json.loads(capsys.readouterr().out)
+
+
+def test_baseline_suprime_o_achado_conhecido(projeto: Path, tmp_path: Path, capsys) -> None:
+    baseline = _baseline(tmp_path / "base.json", _ID_DO_ACHADO)
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", baseline]) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("conteudo", [None, "{", '{"version": 2, "findings": []}'])
+def test_baseline_ilegivel_e_erro_operacional(
+    projeto: Path, tmp_path: Path, capsys, conteudo: str | None
+) -> None:
+    baseline = tmp_path / "base.json"
+    if conteudo is not None:
+        baseline.write_text(conteudo, encoding="utf-8")
+
+    assert main(["review", str(projeto), "--baseline", str(baseline)]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("sentinela: baseline: ")
+
+
+def test_baseline_acima_do_limite_configurado(
+    projeto: Path, tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTINELA_MAX_FILE_BYTES", "1024")
+    baseline = _baseline(tmp_path / "base.json", "x" * 2000)
+
+    assert main(["review", str(projeto), "--baseline", baseline]) == 2
+    assert "limite de 1024 bytes" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("gate", [[], ["--fail-on", "high"]])
+def test_write_baseline_grava_e_aprova(
+    projeto: Path, tmp_path: Path, capsys, gate: list[str]
+) -> None:
+    destino = tmp_path / "base.json"
+
+    assert main(["review", str(projeto), "--write-baseline", str(destino), *gate]) == 0
+
+    document = json.loads(destino.read_text(encoding="utf-8"))
+    assert document["version"] == 1
+    assert _ID_DO_ACHADO in [item["id"] for item in document["findings"]]
+    assert "nao-e-um-segredo" not in destino.read_text(encoding="utf-8")
+    captured = capsys.readouterr()
+    assert "# Relatório Sentinela" in captured.out
+    assert captured.err == ""
+
+
+def test_write_baseline_prevalece_sobre_o_baseline_informado(
+    projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Na primeira criação, a variável pode apontar para um arquivo que ainda não existe.
+    destino = tmp_path / "base.json"
+    monkeypatch.setenv("SENTINELA_BASELINE", str(destino))
+
+    arguments = ["review", str(projeto), "--fail-on", "high", "--write-baseline", str(destino)]
+    assert main(arguments) == 0
+    assert main(["review", str(projeto), "--fail-on", "high"]) == 0
+
+
+def test_write_baseline_em_diretorio_inexistente(projeto: Path, tmp_path: Path, capsys) -> None:
+    destino = tmp_path / "nao-existe" / "base.json"
+
+    assert main(["review", str(projeto), "--write-baseline", str(destino)]) == 2
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("sentinela: não foi possível gravar o baseline:")
+
+
+def test_variavel_liga_o_gate_e_a_opcao_desliga(
+    projeto: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("SENTINELA_FAIL_ON", "high")
+
+    assert main(["review", str(projeto)]) == 1
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+    assert main(["review", str(projeto), "--fail-on", "none"]) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_variavel_de_gate_invalida_e_erro_de_uso(
+    projeto: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    monkeypatch.setenv("SENTINELA_FAIL_ON", "xx")
+
+    with pytest.raises(SystemExit) as exc:
+        main(["review", str(projeto)])
+
+    assert exc.value.code == 2
+    assert "SENTINELA_FAIL_ON" in capsys.readouterr().err
+
+
+def test_opcao_baseline_sobrescreve_a_variavel(
+    projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SENTINELA_BASELINE", _baseline(tmp_path / "env.json", _ID_DO_ACHADO))
+    vazio = _baseline(tmp_path / "vazio.json")
+
+    assert main(["review", str(projeto), "--fail-on", "high"]) == 0
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", vazio]) == 1
+
+
+def test_relatorio_truncado_reprova_o_gate(
+    projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    # Dois achados HIGH; o teto mantém só o primeiro, que está no baseline.
+    # O segundo (novo) foi omitido: o gate precisa reprovar em vez de aprovar.
+    (projeto / "app.py").write_text(_LINHA_COM_ACHADO * 2, encoding="utf-8")
+    monkeypatch.setenv("SENTINELA_MAX_FINDINGS", "1")
+    baseline = _baseline(tmp_path / "base.json", _ID_DO_ACHADO)
+
+    assert main(["review", str(projeto)]) == 0
+    capsys.readouterr()
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", baseline]) == 1
+
+    captured = capsys.readouterr()
+    assert "# Relatório Sentinela" in captured.out
+    assert "truncado" in captured.err
+    assert "SENTINELA_MAX_FINDINGS" in captured.err
+
+
+def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "tests").mkdir()
+    (projeto / "tests" / "config.py").write_text(_LINHA_COM_ACHADO, encoding="utf-8")
+
+    assert main(["review", str(projeto), "--fail-on", "info", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["findings"]
+    assert all(item["false_positive"] for item in payload["decisions"])

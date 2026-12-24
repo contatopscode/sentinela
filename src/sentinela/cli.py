@@ -4,11 +4,20 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from sentinela import __version__
 from sentinela.classify.router import build_classifier
 from sentinela.collector import collect_context
 from sentinela.config import load_settings
+from sentinela.gate import (
+    blocking_findings,
+    is_truncated,
+    load_baseline,
+    snapshot,
+    write_baseline,
+)
+from sentinela.models import Severity
 from sentinela.orchestrator import review
 from sentinela.report import json_out, markdown, sarif
 
@@ -63,6 +72,21 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Lista cada provável falso positivo no relatório Markdown, em vez de agrupá-los",
     )
+    review.add_argument(
+        "--fail-on",
+        choices=("none", *(severity.value for severity in Severity)),
+        help="Sai com código 1 se houver achado novo com esta severidade ou maior",
+    )
+    review.add_argument(
+        "--baseline",
+        metavar="ARQUIVO",
+        help="Achados conhecidos, que não reprovam o --fail-on",
+    )
+    review.add_argument(
+        "--write-baseline",
+        metavar="ARQUIVO",
+        help="Grava os achados atuais como baseline",
+    )
 
     subparsers.add_parser("eval", help="Executa a avaliação local")
     subparsers.add_parser("version", help="Exibe a versão instalada")
@@ -111,18 +135,50 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rendered = sarif.render(report)
         if args.sarif_output:
-            from pathlib import Path
-
             try:
                 Path(args.sarif_output).write_text(sarif.render(report) + "\n", encoding="utf-8")
             except OSError as exc:
                 print(f"sentinela: não foi possível gravar o SARIF: {exc}", file=sys.stderr)
                 return 2
+        known_ids: frozenset[str] = frozenset()
+        baseline = settings.baseline if args.baseline is None else args.baseline
+        if args.write_baseline is not None:
+            try:
+                write_baseline(Path(args.write_baseline), report)
+            except OSError as exc:
+                print(f"sentinela: não foi possível gravar o baseline: {exc}", file=sys.stderr)
+                return 2
+            # O que acabou de ser gravado prevalece sobre um baseline anterior.
+            known_ids = frozenset(str(entry["id"]) for entry in snapshot(report))
+        elif baseline is not None:
+            try:
+                known_ids = load_baseline(Path(baseline), max_bytes=settings.max_file_bytes)
+            except (OSError, ValueError) as exc:
+                print(f"sentinela: baseline: {exc}", file=sys.stderr)
+                return 2
         print(rendered)
+        threshold = settings.fail_on
+        if args.fail_on is not None:
+            threshold = None if args.fail_on == "none" else Severity(args.fail_on)
+        if threshold is not None:
+            blocking = blocking_findings(report, known_ids, threshold)
+            if blocking:
+                print(
+                    f"sentinela: {len(blocking)} achado(s) novo(s) com severidade mínima "
+                    f"{threshold.value}.",
+                    file=sys.stderr,
+                )
+                return 1
+            if is_truncated(report):
+                print(
+                    "sentinela: gate reprovado: o relatório foi truncado por "
+                    "SENTINELA_MAX_FINDINGS; aumente o teto para avaliar todos os achados.",
+                    file=sys.stderr,
+                )
+                return 1
         return 0
     if args.command == "eval":
         import runpy
-        from pathlib import Path
 
         project_root = Path(__file__).resolve().parents[2]
         if not (project_root / "eval" / "run_eval.py").is_file():
