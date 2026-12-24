@@ -63,6 +63,10 @@ def render(
                 ]
             )
 
+    if report.suggestions:
+        lines.extend(["", "## Sugestões", ""])
+        lines.extend(f"- {suggestion}" for suggestion in report.suggestions)
+
     if report.warnings:
         lines.extend(["", "## Avisos", ""])
         lines.extend(f"- {warning}" for warning in report.warnings)

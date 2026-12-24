@@ -47,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="append",
         default=[],
         metavar="NOME",
-        help="Roda uma ferramenta externa que emite SARIF (semgrep, trivy); repetível",
+        help="Roda uma ferramenta externa que emite SARIF (semgrep, trivy, ruff); repetível",
     )
     review.add_argument(
         "--sarif-input",
