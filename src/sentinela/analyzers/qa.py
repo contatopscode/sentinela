@@ -38,6 +38,8 @@ _CMD_METACHARACTERS = frozenset('&|<>^%!"')
 # As durações vêm do relatório JUnit gerado pelo pytest, nunca do texto de saída.
 # O XML é lido com limite de tamanho e sem DTD, para não confiar no conteúdo.
 _MAX_JUNIT_BYTES = 8 * 1024 * 1024
+# Limite de casos examinados, inclusive os descartados: o XML vem do projeto
+# testado e não pode virar trabalho desproporcional depois do timeout da suíte.
 _MAX_JUNIT_CASES = 10_000
 # O classname e o nome do teste só alimentam o hash; limitar evita trabalho
 # desproporcional com um XML que passa pelo limite de tamanho.
@@ -321,13 +323,18 @@ def _junit_durations(junit: Path, context: AnalysisContext) -> tuple[tuple[str, 
         tree = ET.fromstring(raw)
     except (ET.ParseError, ValueError, RecursionError):
         return ()
+    modules = _ModuleIndex(context)
     durations: list[tuple[str, float]] = []
+    examined = 0
     for case in tree.iter("testcase"):
-        if len(durations) >= _MAX_JUNIT_CASES:
+        if examined >= _MAX_JUNIT_CASES:
             break
-        node = _case_node(case.get("classname"), case.get("name"), context)
+        examined += 1
         seconds = _case_seconds(case.get("time"), context.timeout_seconds)
-        if node is None or seconds is None:
+        if seconds is None:
+            continue
+        node = _case_node(case.get("classname"), case.get("name"), modules)
+        if node is None:
             continue
         durations.append((node, seconds))
     return tuple(durations)
@@ -367,7 +374,7 @@ def _has_no_dtd(raw: bytes) -> bool:
     return True
 
 
-def _case_node(classname: str | None, name: str | None, context: AnalysisContext) -> str | None:
+def _case_node(classname: str | None, name: str | None, modules: _ModuleIndex) -> str | None:
     """Devolve um nó opaco vinculado a um arquivo coletado.
 
     O pytest grava no JUnit apenas o classname e o nome do teste, que podem
@@ -382,7 +389,7 @@ def _case_node(classname: str | None, name: str | None, context: AnalysisContext
     parts = classname.split(".")
     if len(parts) > _MAX_CASE_PARTS or not all(parts):
         return None
-    relative = _collected_module(parts, context)
+    relative = modules.resolve(parts)
     if relative is None:
         return None
     identity = f"{relative}\0{classname}\0{name}".encode()
@@ -390,8 +397,8 @@ def _case_node(classname: str | None, name: str | None, context: AnalysisContext
     return f"{relative}::#{digest}"
 
 
-def _collected_module(parts: list[str], context: AnalysisContext) -> str | None:
-    """Liga o classname do JUnit a um arquivo Python já coletado.
+class _ModuleIndex:
+    """Índice dos módulos coletados, montado uma vez por relatório JUnit.
 
     O pytest não grava o caminho no XML: o classname é o módulo pontuado, com
     o nome da classe quando houver. Um arquivo cujo módulo inteiro casa com o
@@ -399,30 +406,36 @@ def _collected_module(parts: list[str], context: AnalysisContext) -> str | None:
     (testes em subpasta sem __init__.py), ele precisa ser único. Sem arquivo
     ou com mais de um candidato, a duração fica de fora.
     """
-    exact: list[str] = []
-    suffix: list[str] = []
-    for path in context.python_files:
-        try:
-            relative = path.relative_to(context.root).as_posix()
-        except ValueError:
-            continue
-        if not relative.endswith(".py"):
-            continue
-        module = relative[:-3].split("/")
-        if len(parts) >= len(module) and parts[: len(module)] == module:
-            exact.append(relative)
-        elif _matches_suffix(parts, module):
-            suffix.append(relative)
-    if len(exact) == 1:
-        return exact[0]
-    if exact:
+
+    def __init__(self, context: AnalysisContext) -> None:
+        self._exact: dict[tuple[str, ...], str] = {}
+        self._suffix: dict[tuple[str, ...], set[str]] = {}
+        for path in context.python_files:
+            try:
+                relative = path.relative_to(context.root).as_posix()
+            except ValueError:
+                continue
+            if not relative.endswith(".py"):
+                continue
+            module = tuple(relative[:-3].split("/"))
+            self._exact[module] = relative
+            for size in range(1, len(module) + 1):
+                self._suffix.setdefault(module[-size:], set()).add(relative)
+
+    def resolve(self, parts: list[str]) -> str | None:
+        prefix = tuple(parts)
+        exact: set[str] = set()
+        suffix: set[str] = set()
+        for size in range(1, len(prefix) + 1):
+            key = prefix[:size]
+            exact_file = self._exact.get(key)
+            if exact_file is not None:
+                exact.add(exact_file)
+            suffix.update(self._suffix.get(key, ()))
+        if len(exact) == 1:
+            return next(iter(exact))
+        if exact:
+            return None
+        if len(suffix) == 1:
+            return next(iter(suffix))
         return None
-    if len(suffix) == 1:
-        return suffix[0]
-    return None
-
-
-def _matches_suffix(parts: list[str], module: list[str]) -> bool:
-    return any(
-        parts[:size] == module[-size:] for size in range(1, min(len(parts), len(module)) + 1)
-    )

@@ -537,6 +537,45 @@ def test_duration_above_the_suite_timeout_is_ignored(tmp_path: Path) -> None:
     assert durations == ()
 
 
+@pytest.mark.parametrize(("limit", "expected"), [(3, 0), (4, 1)])
+def test_examined_case_limit_counts_rejected_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int, expected: int
+) -> None:
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+    monkeypatch.setattr(qa, "_MAX_JUNIT_CASES", limit)
+    xml = (
+        "<testsuite>"
+        '<testcase classname="nao.existe" name="x" time="1.0" />'
+        '<testcase classname="nao.existe" name="x" time="1.0" />'
+        '<testcase classname="nao.existe" name="x" time="1.0" />'
+        '<testcase classname="tests.test_slow" name="test_slow" time="2.0" />'
+        "</testsuite>"
+    )
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, xml)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert len(durations) == expected
+
+
+def test_many_rejected_cases_consume_the_examined_budget(tmp_path: Path) -> None:
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+    rejected = '<testcase classname="nao.existe" name="x" time="1.0" />'
+    accepted = '<testcase classname="tests.test_slow" name="test_slow" time="2.0" />'
+    xml = f"<testsuite>{rejected * qa._MAX_JUNIT_CASES}{accepted}</testsuite>"
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, xml)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert durations == ()
+
+
 def test_ambiguous_module_is_ignored_and_exact_path_wins(tmp_path: Path) -> None:
     _write(tmp_path, "a/test_x.py", "def test_x():\n    pass\n")
     _write(tmp_path, "b/test_x.py", "def test_x():\n    pass\n")
