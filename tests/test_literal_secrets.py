@@ -105,6 +105,24 @@ def test_references_and_placeholders_do_not_fire(tmp_path: Path, line: str) -> N
     assert _scan(tmp_path, "app.env", line + "\n") == []
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DB_PASSWORD=dev-abcdefghijklmnop",
+        "DB_PASSWORD=dev-abcdefgh123456",
+        "DB_PASSWORD=dev-owner-password1",
+        "PASSWORD=test-abcdefghijklmnop",
+        "API_TOKEN=ci-abcdefghijklmnop",
+        "PASSWORD=local_abcdefghijklmnop",
+        "PASSWORD=demo-abcdefgh-ijklmnop9",
+    ],
+)
+def test_environment_prefix_alone_is_not_a_placeholder(tmp_path: Path, line: str) -> None:
+    findings = _scan(tmp_path, "app.env", line + "\n")
+
+    assert [item.rule for item in findings] == ["credential-literal"]
+
+
 @pytest.mark.parametrize("value", ["abcdefghijklmnop", "supersecretpassword"])
 @pytest.mark.parametrize(
     ("name", "template"),

@@ -52,8 +52,9 @@ _PLACEHOLDER_HINTS = (
     "seu-",
     "todo",
 )
-# Prefixos de ambiente só contam no início: no meio do valor seriam coincidência.
-_ENVIRONMENT_PREFIX = re.compile(r"(?i)(?:dev|test|local|ci|demo)[-_]")
+# O prefixo de ambiente sozinho não prova nada: o resto precisa ser uma frase de
+# palavras minúsculas e sem número, como em `dev-owner-password`.
+_ENVIRONMENT_PLACEHOLDER = re.compile(r"(?:dev|test|local|ci|demo)[-_][a-z]+(?:[-_.][a-z]+)+")
 # Aplicadas com `match`: interpolação, variável de ambiente, URL sem credencial e caminho.
 _REFERENCE = re.compile(
     r".*\$[{(]|\$[A-Za-z_]\w*$|<[^>]*>$|\{.*\}$|%\w+%$"
@@ -81,7 +82,7 @@ def _placeholder_or_reference(value: str) -> bool:
     lowered = value.lower()
     return (
         any(hint in lowered for hint in _PLACEHOLDER_HINTS)
-        or _ENVIRONMENT_PREFIX.match(value) is not None
+        or _ENVIRONMENT_PLACEHOLDER.fullmatch(value) is not None
         or _REFERENCE.match(value) is not None
         or _CONSTANT_NAME.fullmatch(value) is not None
         # Preenchimento do tipo `xxxxxxxxxxxx` ou `************`.
