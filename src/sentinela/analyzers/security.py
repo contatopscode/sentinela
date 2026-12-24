@@ -9,6 +9,7 @@ from pathlib import Path
 from sentinela.analyzers.base import CommandRunner
 from sentinela.analyzers.commands import ToolUnavailableError, run_command
 from sentinela.collector import AnalysisContext
+from sentinela.masking import mask_text
 from sentinela.models import Analyzer, Finding, Severity
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -46,8 +47,10 @@ class SecurityAnalyzer:
                 for rule, pattern in _SECRET_PATTERNS:
                     match = pattern.search(line)
                     if match:
-                        # Never retain the matching value in Finding evidence.
-                        masked = pattern.sub("[SEGREDO:mascarado]", line)
+                        # O padrão que disparou é trocado pelo marcador; o resto da linha
+                        # passa por mask_text, que cobre credenciais que moram no mesmo
+                        # trecho e não casam com o padrão que disparou.
+                        masked = mask_text(pattern.sub("[SEGREDO:mascarado]", line))
                         findings.append(
                             Finding(
                                 id=f"{rule}:{path.relative_to(context.root).as_posix()}:{number}",
@@ -93,7 +96,9 @@ class SecurityAnalyzer:
                     id=f"bandit:{item.get('test_id')}:{filename}:{item.get('line_number')}",
                     analyzer=Analyzer.SECURITY,
                     rule=str(item.get("test_id", "bandit")),
-                    title=str(item.get("issue_text", "Padrão inseguro"))[:200],
+                    # O issue_text do Bandit embute o valor encontrado (ex.:
+                    # "Possible hardcoded password: 'valor'"); mascarar antes de virar título.
+                    title=mask_text(str(item.get("issue_text", "Padrão inseguro")))[:200],
                     file=filename,
                     line=item.get("line_number"),
                     evidence="[conteúdo de código omitido]",
