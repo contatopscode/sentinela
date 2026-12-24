@@ -1,7 +1,7 @@
 import json
 from pathlib import Path
 
-from sentinela.analyzers.performance import PerformanceAnalyzer
+from sentinela.analyzers.performance import PerformanceAnalyzer, _radon_command
 from sentinela.analyzers.qa import QAAnalyzer
 from sentinela.analyzers.security import SecurityAnalyzer
 from sentinela.collector import AnalysisContext
@@ -114,3 +114,28 @@ def test_performance_parses_radon_json(tmp_path: Path) -> None:
 
     assert len(findings) == 1
     assert findings[0].rule == "high-cyclomatic-complexity"
+
+
+def test_radon_receives_the_same_exclusions_as_the_collector(tmp_path: Path) -> None:
+    """Sem -i/-e o Radon varre node_modules e venvs que o coletor já exclui."""
+    context = AnalysisContext(
+        root=tmp_path,
+        python_files=(),
+        excludes=(".git", "node_modules", ".claude/worktrees"),
+    )
+
+    command = _radon_command(context)
+
+    assert command[:4] == ["radon", "cc", "-j", "-n"]
+    assert "-i" in command
+    ignore = command[command.index("-i") + 1]
+    assert "node_modules" in ignore.split(",")
+    assert ".git" in ignore.split(",")
+    assert command[command.index("-e") + 1] == ".claude/worktrees/*"
+    assert command[-1] == "."
+
+
+def test_radon_command_has_no_filter_when_there_is_nothing_to_exclude(tmp_path: Path) -> None:
+    context = AnalysisContext(root=tmp_path, python_files=(), excludes=())
+
+    assert _radon_command(context) == ["radon", "cc", "-j", "-n", "C", "."]
