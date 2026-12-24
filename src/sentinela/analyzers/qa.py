@@ -1,9 +1,10 @@
-"""Análise de QA: testes explícitos e duração por caso."""
+"""Análise de QA: suítes de teste declaradas pelo projeto, só com autorização explícita."""
 
 from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -13,15 +14,33 @@ from time import monotonic
 
 from sentinela.analyzers.base import CommandRunner
 from sentinela.analyzers.commands import ToolUnavailableError, run_command
+from sentinela.analyzers.suites import Suite, detect_suites
 from sentinela.collector import AnalysisContext
 from sentinela.models import Analyzer, Finding, Severity
+
+_NO_SUITE_WARNING = (
+    "Nenhum comando de teste detectado "
+    '(pytest para testes Python, script "test" do package.json para Node).'
+)
+_NO_COVERAGE_WARNING = (
+    "Cobertura indisponível: instale pytest-cov para medir arquivos sem cobertura"
+)
+# pytest.ExitCode.NO_TESTS_COLLECTED
+_PYTEST_NO_TESTS = 5
+
+# No Windows o npm é um .cmd, e o cmd.exe interpreta estes caracteres no caminho.
+_WINDOWS = os.name == "nt"
+_CMD_METACHARACTERS = frozenset('&|<>^%!"')
 
 
 class QAAnalyzer:
     name = "qa"
 
-    def __init__(self, runner: CommandRunner = run_command) -> None:
+    def __init__(
+        self, runner: CommandRunner = run_command, warnings: list[str] | None = None
+    ) -> None:
         self.runner = runner
+        self.warnings: list[str] = [] if warnings is None else warnings
 
     def run(self, context: AnalysisContext) -> list[Finding]:
         findings, _ = self.run_with_durations(context)
@@ -32,14 +51,36 @@ class QAAnalyzer:
     ) -> tuple[list[Finding], tuple[tuple[str, float], ...]]:
         if not context.run_tests:
             return [], ()
-        if importlib.util.find_spec("pytest_cov") is None:
-            # Testes ainda rodam mesmo sem o plugin de cobertura. A indisponibilidade
-            # da cobertura não deve transformar um erro de importação em falha da suíte.
-            coverage_enabled = False
-        else:
-            coverage_enabled = True
+        suites = detect_suites(context)
+        if not suites:
+            self.warnings.append(_NO_SUITE_WARNING)
+            return [], ()
         findings: list[Finding] = []
         durations: tuple[tuple[str, float], ...] = ()
+        missing: set[str] = set()
+        for suite in suites:
+            if suite.tool in missing:
+                continue
+            try:
+                if suite.tool == "pytest":
+                    suite_findings, durations = self._run_pytest(suite, context)
+                else:
+                    suite_findings = self._run_npm(suite, context)
+                findings.extend(suite_findings)
+            except ToolUnavailableError:
+                missing.add(suite.tool)
+                self.warnings.append(f"Ferramenta opcional ausente: {suite.tool}")
+            except OSError as exc:
+                # Uma suíte que não inicia não pode apagar o resultado das outras.
+                self.warnings.append(f"{suite.label} não foi executado: {type(exc).__name__}")
+        return findings, durations
+
+    def _run_pytest(
+        self, suite: Suite, context: AnalysisContext
+    ) -> tuple[list[Finding], tuple[tuple[str, float], ...]]:
+        # Testes ainda rodam mesmo sem o plugin de cobertura. A indisponibilidade
+        # da cobertura não deve transformar um erro de importação em falha da suíte.
+        coverage_enabled = importlib.util.find_spec("pytest_cov") is not None
         with tempfile.TemporaryDirectory(prefix="sentinela-qa-") as temp_dir:
             junit = Path(temp_dir) / "results.xml"
             coverage_json = Path(temp_dir) / "coverage.json"
@@ -51,56 +92,83 @@ class QAAnalyzer:
                 context,
                 coverage_file=Path(temp_dir) / ".coverage",
             )
-            started = monotonic()
-            try:
-                code, stdout, _ = self.runner(command, command_context)
-            except ToolUnavailableError:
+            findings, stdout, code = self._execute(
+                suite, command, command_context, no_tests_code=_PYTEST_NO_TESTS
+            )
+            if not coverage_enabled:
+                self.warnings.append(_NO_COVERAGE_WARNING)
+            if code == _PYTEST_NO_TESTS:
+                self.warnings.append("Nenhum teste coletado por pytest.")
                 return [], ()
-            except TimeoutError:
-                return [
-                    self._finding(
-                        "qa-timeout", "pytest excedeu o limite de tempo", None, Severity.HIGH
-                    )
-                ], ()
-            durations = _parse_durations(stdout)
-
-            if code != 0:
-                # A repetição para caçar teste instável não pode dobrar o tempo
-                # da etapa: ela só roda com o orçamento que sobrou.
-                remaining = context.timeout_seconds - (monotonic() - started)
-                if remaining <= 0:
-                    retry_code, retry_stdout = code, ""
-                else:
-                    retry_context = replace(command_context, timeout_seconds=max(1, int(remaining)))
-                    try:
-                        retry_code, retry_stdout, _ = self.runner(command, retry_context)
-                    except TimeoutError:
-                        retry_code = 124
-                        retry_stdout = ""
-                durations = _parse_durations(retry_stdout or stdout)
-                if retry_code == 0:
-                    findings.append(
-                        self._finding(
-                            "qa-flaky",
-                            "Um ou mais testes falharam e passaram na repetição",
-                            None,
-                            Severity.MEDIUM,
-                        )
-                    )
-                else:
-                    findings.append(
-                        self._finding(
-                            "qa-failure",
-                            "A suíte pytest falhou",
-                            None,
-                            Severity.HIGH,
-                            f"pytest retornou código {code}; detalhes omitidos.",
-                        )
-                    )
-
-            if coverage_json.exists():
+            if code is not None and coverage_json.exists():
                 findings.extend(self._uncovered_findings(coverage_json, context))
-        return findings, durations
+        return findings, _parse_durations(stdout)
+
+    def _run_npm(self, suite: Suite, context: AnalysisContext) -> list[Finding]:
+        directory = str(suite.directory)
+        if _WINDOWS and _CMD_METACHARACTERS.intersection(directory):
+            self.warnings.append(
+                f"{suite.label} não foi executado: o caminho tem caracteres "
+                "que o cmd.exe interpretaria."
+            )
+            return []
+        # Fora do repositório, para o npm não ler a configuração do diretório
+        # corrente; o script roda no diretório do pacote indicado por --prefix.
+        with tempfile.TemporaryDirectory(prefix="sentinela-qa-npm-") as neutral:
+            isolated = replace(context, root=Path(neutral))
+            findings, _, _ = self._execute(suite, ["npm", "test", "--prefix", directory], isolated)
+        return findings
+
+    def _execute(
+        self,
+        suite: Suite,
+        command: list[str],
+        context: AnalysisContext,
+        *,
+        no_tests_code: int | None = None,
+    ) -> tuple[list[Finding], str, int | None]:
+        """Roda a suíte, repetindo uma vez em caso de falha.
+
+        Devolve os achados, a saída mais recente e o código da primeira execução
+        (None quando ela excedeu o tempo).
+        """
+        started = monotonic()
+        try:
+            code, stdout, _ = self.runner(command, context)
+        except TimeoutError:
+            title = f"{suite.label} excedeu o limite de tempo"
+            return [self._suite_finding(suite, "qa-timeout", title, Severity.HIGH)], "", None
+        if code in (0, no_tests_code):
+            return [], stdout, code
+
+        # A repetição para caçar teste instável não pode dobrar o tempo
+        # da etapa: ela só roda com o orçamento que sobrou.
+        remaining = context.timeout_seconds - (monotonic() - started)
+        if remaining <= 0:
+            retry_code, retry_stdout = code, ""
+        else:
+            retry_context = replace(context, timeout_seconds=max(1, int(remaining)))
+            try:
+                retry_code, retry_stdout, _ = self.runner(command, retry_context)
+            except TimeoutError:
+                retry_code, retry_stdout = 124, ""
+        if retry_code == 0:
+            finding = self._suite_finding(
+                suite,
+                "qa-flaky",
+                "Um ou mais testes falharam e passaram na repetição",
+                Severity.MEDIUM,
+                f"{suite.label} falhou e passou na repetição; detalhes omitidos.",
+            )
+        else:
+            finding = self._suite_finding(
+                suite,
+                "qa-failure",
+                "A suíte de testes falhou",
+                Severity.HIGH,
+                f"{suite.label} retornou código {code}; detalhes omitidos.",
+            )
+        return [finding], retry_stdout or stdout, code
 
     def _uncovered_findings(self, coverage_json: Path, context: AnalysisContext) -> list[Finding]:
         """Reporta fontes alteradas sem linhas cobertas."""
@@ -126,7 +194,7 @@ class QAAnalyzer:
                 findings.append(
                     self._finding(
                         f"qa-uncovered-file:{relative}",
-                        "Arquivo Python alterado sem linhas cobertas",
+                        "Arquivo alterado sem linhas cobertas",
                         relative,
                         Severity.MEDIUM,
                     )
@@ -134,20 +202,32 @@ class QAAnalyzer:
         return findings
 
     @staticmethod
+    def _suite_finding(
+        suite: Suite, rule: str, title: str, severity: Severity, evidence: str = ""
+    ) -> Finding:
+        return Finding(
+            id=f"{rule}:{suite.key}",
+            analyzer=Analyzer.QA,
+            rule=rule,
+            title=title,
+            file=suite.file or "<execução>",
+            evidence=evidence,
+            raw_severity=severity,
+        )
+
+    @staticmethod
     def _finding(
         rule: str,
         title: str,
-        file: str | None,
+        file: str,
         severity: Severity,
-        evidence: str = "",
     ) -> Finding:
         return Finding(
             id=rule,
             analyzer=Analyzer.QA,
             rule=rule,
             title=title,
-            file=file or "<execução>",
-            evidence=evidence,
+            file=file,
             raw_severity=severity,
         )
 

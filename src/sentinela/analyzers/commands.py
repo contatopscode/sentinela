@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import os
 import shutil
+import signal
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 from sentinela.collector import AnalysisContext
@@ -116,10 +118,16 @@ def run_command(command: list[str], context: AnalysisContext) -> tuple[int, str,
     if executable is None:
         raise ToolUnavailableError(command[0])
     argv = [executable, *command[1:]]
-    environment = child_environment(command[0], context.passthrough_env)
+    # `npm test` roda código do repositório: não é o auditor, e não recebe proxy
+    # nem certificados, que podem conter credenciais.
+    project_script = command[:2] == ["npm", "test"]
+    tool = "npm-test" if project_script else command[0]
+    environment = child_environment(tool, context.passthrough_env)
     if context.coverage_file is not None:
         environment["COVERAGE_FILE"] = str(context.coverage_file)
     try:
+        if project_script and sys.platform != "win32":
+            return _run_process_group(argv, context, environment)
         result = subprocess.run(
             argv,
             cwd=context.root,
@@ -146,3 +154,34 @@ def run_command(command: list[str], context: AnalysisContext) -> tuple[int, str,
             f"Comando excedeu {context.timeout_seconds}s: {command[0]}\n{stdout}\n{stderr}"
         ) from exc
     return result.returncode, result.stdout, result.stderr
+
+
+def _run_process_group(
+    argv: list[str], context: AnalysisContext, environment: dict[str, str]
+) -> tuple[int, str, str]:
+    """Como `subprocess.run`, mas o timeout encerra também os processos filhos.
+
+    O npm roda o script em um shell: matar só o npm deixaria os testes rodando.
+    A entrada vazia evita que um executor entre em modo interativo.
+    """
+    if sys.platform == "win32":
+        raise OSError("grupos de processo exigem POSIX")
+    with subprocess.Popen(
+        argv,
+        cwd=context.root,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+        env=environment,
+        start_new_session=True,
+    ) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=context.timeout_seconds)
+        except BaseException:
+            # Inclui Ctrl+C: o grupo separado não recebe o sinal do terminal.
+            with suppress(ProcessLookupError, PermissionError):
+                os.killpg(process.pid, signal.SIGKILL)
+            raise
+    return process.returncode, stdout, stderr

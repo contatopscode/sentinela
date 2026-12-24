@@ -26,7 +26,9 @@ def test_qa_collects_test_durations_in_one_execution(tmp_path: Path) -> None:
         assert "--durations=0" in command
         return 0, "1.50s call tests/test_slow.py::test_slow\n", ""
 
-    context = AnalysisContext(root=tmp_path, python_files=(), run_tests=True)
+    context = AnalysisContext(
+        root=tmp_path, python_files=(tmp_path / "test_slow.py",), run_tests=True
+    )
 
     findings, durations = QAAnalyzer(runner=runner).run_with_durations(context)
 

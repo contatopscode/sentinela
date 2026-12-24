@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib.util
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
@@ -26,8 +25,9 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
     started = monotonic()
     tools_warnings: list[str] = []
     analyzers: list[Analyzer] = []
+    qa = QAAnalyzer(warnings=tools_warnings)
     factories: dict[str, Analyzer] = {
-        "qa": QAAnalyzer(),
+        "qa": qa,
         "security": SecurityAnalyzer(warnings=tools_warnings),
         "performance": PerformanceAnalyzer(_warning_runner(tools_warnings)),
     }
@@ -36,23 +36,16 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
         if analyzer is None:
             raise ValueError(f"Analisador desconhecido: {name}")
         analyzers.append(analyzer)
-        commands = {"qa": ("pytest",), "security": ("bandit",), "performance": ("radon",)}
-        for executable in commands[name]:
-            if (name != "qa" or context.run_tests) and find_executable(executable) is None:
+        # O QA avisa sobre as próprias ferramentas, só quando há suíte para rodar.
+        commands = {"security": ("bandit",), "performance": ("radon",)}
+        for executable in commands.get(name, ()):
+            if find_executable(executable) is None:
                 tools_warnings.append(f"Ferramenta opcional ausente: {executable}")
-    if (
-        "qa" in context.enabled_analyzers
-        and context.run_tests
-        and importlib.util.find_spec("pytest_cov") is None
-    ):
-        tools_warnings.append(
-            "Cobertura indisponível: instale pytest-cov para medir arquivos sem cobertura"
-        )
     findings: list[Finding] = []
 
     if "qa" in context.enabled_analyzers and context.run_tests:
         try:
-            qa_findings, durations = QAAnalyzer().run_with_durations(context)
+            qa_findings, durations = qa.run_with_durations(context)
             findings.extend(qa_findings)
             context = replace(context, test_durations=durations)
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
