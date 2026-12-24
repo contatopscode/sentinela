@@ -35,7 +35,7 @@ _TAGS = {
 
 
 def _has_location(finding: Finding) -> bool:
-    """Achados como `<dependências>` não apontam para um arquivo do repositório."""
+    """Achados como `<execução>` não apontam para um arquivo do repositório."""
     return bool(finding.file) and not finding.file.startswith("<")
 
 

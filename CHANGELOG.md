@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Auditoria de dependências para Python (`requirements*.txt` em modo congelado, sem executar pip, e `pyproject.toml` com `[project].dependencies`) e Node (`package-lock.json`, com `npm audit`), ativada por `--network-audit` (`--network-pip-audit` continua aceito). Os achados apontam para o manifesto, e falha, timeout ou ferramenta ausente viram aviso.
 - Opção `--exclude` (repetível) e variável `SENTINELA_EXCLUDE` (lista separada por vírgulas) para ignorar diretórios.
 - Novas exclusões padrão: `node_modules`, `.tox`, `.nox`, `.eggs`, caches de ferramentas e `.claude/worktrees`.
 - Eval ampliado de 12 para 22 casos (segredos, SQL, YAML, TLS, controles negativos e regressão de exclusões), com métricas por regra.
@@ -28,6 +29,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Corrigido
 
+- O `pip-audit` rodava sem alvo e auditava o ambiente do próprio Sentinela; agora audita os manifestos do repositório analisado.
+- A saída do `pip-audit` 2.x (objeto com `dependencies`) era lida como lista e derrubava o analisador de segurança.
+- Timeout e erro do `pip-audit` eram silenciados, e a mesma vulnerabilidade podia aparecer repetida.
 - Exclusões passam a valer só sobre o caminho relativo à raiz analisada; antes, uma pasta `venv` acima do projeto fazia todos os arquivos serem ignorados.
 - O Bandit recebe as mesmas exclusões do coletor; antes varria a raiz inteira.
 - `sentinela eval` explica que o eval só existe em um clone do repositório, em vez de falhar com erro de arquivo.
