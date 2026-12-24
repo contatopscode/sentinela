@@ -1,4 +1,4 @@
-"""Orquestra análises locais e classifica achados."""
+"""Orquestra análises locais, agrega SARIF externo e classifica achados."""
 
 from __future__ import annotations
 
@@ -6,8 +6,11 @@ import importlib.util
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
+from pathlib import Path
 from time import monotonic
 
+from sentinela.adapters.sarif import parse
+from sentinela.adapters.tools import ADAPTERS, run_adapter
 from sentinela.analyzers.base import Analyzer
 from sentinela.analyzers.commands import ToolUnavailableError, find_executable, run_command
 from sentinela.analyzers.performance import PerformanceAnalyzer
@@ -71,6 +74,8 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
                 # Falha isolada não impede os outros analisadores.
                 tools_warnings.append(f"Analisador {futures[future]} falhou: {type(exc).__name__}")
 
+    findings.extend(_external_findings(context, tools_warnings))
+
     findings, limit_warning = cap_findings(findings, context.max_findings)
     if limit_warning:
         tools_warnings.append(limit_warning)
@@ -90,8 +95,12 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
     input_tokens = int(getattr(selected_classifier, "input_tokens", 0))
     output_tokens = int(getattr(selected_classifier, "output_tokens", 0))
     model = getattr(selected_classifier, "model", None)
+    summary = f"Revisão concluída: {len(findings)} achado(s) em {len(analyzers)} analisador(es)."
+    external = len(context.enabled_tools) + len(context.sarif_inputs)
+    if external:
+        summary = summary[:-1] + f" e {external} fonte(s) externa(s)."
     return Report(
-        summary=f"Revisão concluída: {len(findings)} achado(s) em {len(analyzers)} analisador(es).",
+        summary=summary,
         findings=tuple(findings),
         decisions=tuple(decisions),
         warnings=tuple(sorted(set(tools_warnings))),
@@ -102,6 +111,35 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
             estimated_cost_usd=estimated_cost,
         ),
     )
+
+
+def _external_findings(context: AnalysisContext, warnings: list[str]) -> list[Finding]:
+    """Agrega SARIF de ferramentas externas e de arquivos entregues na mão.
+
+    Cada fonte falha isolada: uma ferramenta ausente ou um SARIF inválido vira
+    aviso, sem derrubar a revisão.
+    """
+    findings: list[Finding] = []
+    for name in context.enabled_tools:
+        adapter = ADAPTERS.get(name)
+        if adapter is None:
+            raise ValueError(f"Ferramenta desconhecida: {name}")
+        if not adapter.applies_to(context.languages):
+            continue
+        if find_executable(adapter.executable) is None:
+            warnings.append(f"Ferramenta opcional ausente: {adapter.executable}")
+            continue
+        try:
+            findings.extend(run_adapter(adapter, context, run_command))
+        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+            warnings.append(f"Ferramenta {adapter.name} falhou: {type(exc).__name__}")
+    for path in context.sarif_inputs:
+        try:
+            payload = Path(path).read_text(encoding="utf-8")
+            findings.extend(parse(payload, root=context.root))
+        except (OSError, ValueError) as exc:
+            warnings.append(f"SARIF {path} não foi lido: {type(exc).__name__}")
+    return findings
 
 
 def _warning_runner(

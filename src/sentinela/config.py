@@ -7,6 +7,9 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from sentinela.adapters.tools import ADAPTERS
+from sentinela.collector import DEFAULT_MAX_FILE_BYTES
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -15,12 +18,15 @@ class Settings:
     explainer_model: str | None = None
     max_cost_usd: Decimal = Decimal("0.50")
     analyzers: tuple[str, ...] = ("qa", "security", "performance")
+    tools: tuple[str, ...] = ()
+    sarif_inputs: tuple[str, ...] = ()
     input_cost_per_1k_usd: Decimal | None = None
     output_cost_per_1k_usd: Decimal | None = None
     max_findings: int = 200
     max_report_chars: int = 50000
     max_findings_per_call: int = 20
     max_evidence_chars: int = 1000
+    max_file_bytes: int = DEFAULT_MAX_FILE_BYTES
     max_output_tokens: int = 2000
     request_timeout_seconds: int = 30
     tool_timeout_seconds: int = 120
@@ -56,6 +62,17 @@ def load_settings() -> Settings:
             "SENTINELA_ANALYZERS contém valores inválidos: " + ", ".join(sorted(invalid))
         )
 
+    raw_tools = os.getenv("SENTINELA_TOOLS", "")
+    tools = tuple(part.strip().lower() for part in raw_tools.split(",") if part.strip())
+    unknown_tools = set(tools) - set(ADAPTERS)
+    if unknown_tools:
+        raise ValueError(
+            "SENTINELA_TOOLS contém ferramentas desconhecidas: " + ", ".join(sorted(unknown_tools))
+        )
+
+    raw_sarif = os.getenv("SENTINELA_SARIF_INPUT", "")
+    sarif_inputs = tuple(part.strip() for part in raw_sarif.split(",") if part.strip())
+
     raw_passthrough = os.getenv("SENTINELA_PASSTHROUGH_ENV", "")
     passthrough = tuple(part.strip() for part in raw_passthrough.split(",") if part.strip())
     invalid_names = [name for name in passthrough if not _ENV_NAME.fullmatch(name)]
@@ -84,6 +101,7 @@ def load_settings() -> Settings:
         "max_report_chars": ("SENTINELA_MAX_REPORT_CHARS", 50000, 1000, 500000),
         "max_findings_per_call": ("SENTINELA_MAX_FINDINGS_PER_CALL", 20, 1, 100),
         "max_evidence_chars": ("SENTINELA_MAX_EVIDENCE_CHARS", 1000, 1, 10000),
+        "max_file_bytes": ("SENTINELA_MAX_FILE_BYTES", DEFAULT_MAX_FILE_BYTES, 1024, 100000000),
         "max_output_tokens": ("SENTINELA_MAX_OUTPUT_TOKENS", 2000, 100, 10000),
         "request_timeout_seconds": ("SENTINELA_REQUEST_TIMEOUT_SECONDS", 30, 1, 600),
         "tool_timeout_seconds": ("SENTINELA_TOOL_TIMEOUT_SECONDS", 120, 1, 3600),
@@ -111,6 +129,9 @@ def load_settings() -> Settings:
         max_report_chars=parsed_limits["max_report_chars"],
         max_findings_per_call=parsed_limits["max_findings_per_call"],
         max_evidence_chars=parsed_limits["max_evidence_chars"],
+        max_file_bytes=parsed_limits["max_file_bytes"],
+        tools=tools,
+        sarif_inputs=sarif_inputs,
         max_output_tokens=parsed_limits["max_output_tokens"],
         request_timeout_seconds=parsed_limits["request_timeout_seconds"],
         tool_timeout_seconds=parsed_limits["tool_timeout_seconds"],
