@@ -23,6 +23,46 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+SECRET_MARKER = "[SEGREDO:mascarado]"
+
+# Mensagem de ferramenta externa é texto livre: o valor pode vir sem aspas e com
+# palavras entre a palavra-chave e os dois-pontos ("senha fixa: valor"), ou entre
+# aspas logo depois dela ("hardcoded password 'valor'"). O teto de 8 caracteres
+# evita apagar prosa curta ("password: use env").
+_FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"(?i)\b(?:api[_-]?key|secret|password|passwd|pwd|token|senha|credencial)\b"
+        r"(?:\s+\w+){0,2}\s*[:=]\s*['\"]?([^\s'\",;]{8,})['\"]?"
+    ),
+    re.compile(
+        r"(?i)\b(?:api[_-]?key|secret|password|passwd|pwd|token|senha|credencial)\b"
+        r"[^\n:='\"]{0,20}['\"]([^'\"\n]{8,})['\"]"
+    ),
+)
+
+
+def mask_secrets(text: str) -> str:
+    """Mascara valores de segredo em texto livre, preservando o contexto da frase.
+
+    As regras do analisador cobrem formas que o mascaramento genérico não pega,
+    e o texto de ferramentas externas pode trazer o valor junto da descrição.
+    """
+    masked = text
+    for pattern in _FREE_TEXT_SECRETS:
+        masked = pattern.sub(
+            lambda match: match.group(0).replace(match.group(1), SECRET_MARKER), masked
+        )
+    for label, pattern in _SECRET_PATTERNS:
+
+        def replacement(match: re.Match[str], current: str = label) -> str:
+            if match.groups():
+                return match.group(0).replace(match.group(1), SECRET_MARKER)
+            return f"[SEGREDO:{current}]"
+
+        masked = pattern.sub(replacement, masked)
+    return mask_text(masked)
+
+
 class SecurityAnalyzer:
     name = "security"
 
@@ -38,7 +78,10 @@ class SecurityAnalyzer:
 
     def _scan_secrets(self, context: AnalysisContext) -> list[Finding]:
         findings: list[Finding] = []
-        for path in (*context.python_files, *context.script_files):
+        # text_files cobre qualquer linguagem; quem monta o contexto à mão segue
+        # valendo com as fontes Python e script.
+        files = context.text_files or (*context.python_files, *context.script_files)
+        for path in files:
             try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
