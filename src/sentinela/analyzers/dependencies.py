@@ -1,0 +1,276 @@
+"""Auditoria de dependências declaradas no repositório (pip-audit e npm audit)."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import tempfile
+import tomllib
+from collections.abc import Iterator
+from dataclasses import replace
+from pathlib import Path
+
+from sentinela.analyzers.base import CommandRunner
+from sentinela.analyzers.commands import ToolUnavailableError
+from sentinela.collector import AnalysisContext
+from sentinela.manifests import ManifestKind, manifest_kind
+from sentinela.masking import mask_text
+from sentinela.models import Analyzer, Finding, Severity
+
+_MAX_TEXT = 200
+
+_NPM_SEVERITIES = {
+    "critical": Severity.CRITICAL,
+    "high": Severity.HIGH,
+    "moderate": Severity.MEDIUM,
+    "low": Severity.LOW,
+    "info": Severity.INFO,
+}
+_GHSA = re.compile(r"(?i)GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}")
+_SAFE_SOURCE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+# Só nome, extras e versões de índice. O pip-audit grava as dependências do
+# pyproject num requirements sem validar, e ali URL, caminho ou opção do pip fariam
+# o pip construir (e executar) código escolhido pelo repositório.
+_INDEX_REQUIREMENT = re.compile(
+    r"\s*[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?"
+    r"\s*(?:\[[A-Za-z0-9._,\s-]*\])?"
+    r"\s*[()<>=!~,.*+\sA-Za-z0-9_-]*"
+    r"(?:;[\sA-Za-z0-9._'\"<>=!~(),+*-]*)?"
+)
+_PIP_OPTION = re.compile(r"(?:^|\s)-")
+
+# No Windows o npm é um .cmd, e o cmd.exe interpreta estes caracteres no caminho.
+_WINDOWS = os.name == "nt"
+_CMD_METACHARACTERS = frozenset('&|<>^%!"')
+
+
+class ToolReportedError(ValueError):
+    """A ferramenta devolveu um JSON de erro em vez do resultado."""
+
+
+class InvalidResponseError(ValueError):
+    """O JSON não tem o formato esperado."""
+
+
+def audit_dependencies(
+    context: AnalysisContext, runner: CommandRunner, warnings: list[str]
+) -> list[Finding]:
+    """Audita cada manifesto coletado; a falha de um não impede os demais."""
+    if not context.dependency_files:
+        warnings.append(
+            "Auditoria de dependências: nenhum manifesto reconhecido "
+            "(requirements*.txt, pyproject.toml, package-lock.json)."
+        )
+        return []
+    findings: list[Finding] = []
+    missing: set[str] = set()
+    # Fora do repositório: o pip-audit chama `python -m pip`, que importaria um
+    # `pip.py` do diretório corrente. Os alvos vão sempre por caminho absoluto.
+    with tempfile.TemporaryDirectory(prefix="sentinela-audit-") as neutral:
+        isolated = replace(context, root=Path(neutral))
+        for path in sorted(
+            context.dependency_files, key=lambda item: item.relative_to(context.root).as_posix()
+        ):
+            manifest = path.relative_to(context.root).as_posix()
+            command = _command(path, manifest, context.max_file_bytes, warnings)
+            if command is None:
+                continue
+            tool = command[0]
+            if tool in missing:
+                continue
+            try:
+                code, stdout, _ = runner(command, isolated)
+                findings.extend(_findings(tool, code, stdout, manifest, warnings))
+            except ToolUnavailableError:
+                missing.add(tool)
+                warnings.append(f"Ferramenta opcional ausente: {tool}")
+            except TimeoutError:
+                warnings.append(
+                    f"Auditoria de dependências excedeu o tempo em {manifest} ({tool})."
+                )
+            except OSError as exc:
+                warnings.append(_failure(manifest, tool, type(exc).__name__))
+    return findings
+
+
+def _command(path: Path, manifest: str, max_bytes: int, warnings: list[str]) -> list[str] | None:
+    """Argv do auditor para o manifesto, ou None quando não há o que auditar."""
+    absolute = path.absolute()
+    kind = manifest_kind(path.name)
+    if kind is ManifestKind.REQUIREMENTS:
+        # Modo congelado: sem venv e sem pip, logo sem executar código do repositório.
+        return ["pip-audit", "--format", "json", "--no-deps", "--disable-pip", "-r", str(absolute)]
+    if kind is ManifestKind.PYPROJECT:
+        dependencies = _project_dependencies(absolute, max_bytes)
+        if not dependencies:
+            return None
+        if not all(map(_is_index_requirement, dependencies)):
+            warnings.append(
+                f"Auditoria de dependências ignorou {manifest}: há dependência com URL, "
+                "caminho ou opção do pip, que poderia executar código."
+            )
+            return None
+        return ["pip-audit", "--format", "json", str(absolute.parent)]
+    if kind is ManifestKind.PACKAGE_LOCK:
+        directory = str(absolute.parent)
+        if _WINDOWS and _CMD_METACHARACTERS.intersection(directory):
+            warnings.append(
+                f"Auditoria de dependências ignorou {manifest}: o caminho tem caracteres "
+                "que o cmd.exe interpretaria."
+            )
+            return None
+        return ["npm", "audit", "--json", "--prefix", directory]
+    return None
+
+
+def _is_index_requirement(item: str) -> bool:
+    return (
+        item.splitlines() == [item]
+        and _PIP_OPTION.search(item) is None
+        and _INDEX_REQUIREMENT.fullmatch(item) is not None
+    )
+
+
+def _project_dependencies(path: Path, max_bytes: int) -> list[str]:
+    """`[project].dependencies` lido com limite; qualquer problema vira lista vazia."""
+    try:
+        with path.open("rb") as handle:
+            raw = handle.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return []
+        project = tomllib.loads(raw.decode("utf-8")).get("project")
+    except (OSError, ValueError, RecursionError):
+        return []
+    dependencies = project.get("dependencies") if isinstance(project, dict) else None
+    if not isinstance(dependencies, list):
+        return []
+    if not all(isinstance(item, str) for item in dependencies):
+        return []
+    return dependencies
+
+
+def _findings(
+    tool: str, code: int, stdout: str, manifest: str, warnings: list[str]
+) -> list[Finding]:
+    # stdout e stderr nunca vão para os avisos: podem trazer caminho, URL ou credencial.
+    if code not in {0, 1} or not stdout.strip():
+        warnings.append(_failure(manifest, tool, f"código {code}"))
+        return []
+    try:
+        if tool == "npm":
+            return parse_npm_audit(stdout, manifest)
+        findings, skipped = parse_pip_audit(stdout, manifest)
+    except ToolReportedError:
+        warnings.append(_failure(manifest, tool, f"código {code}"))
+        return []
+    except (ValueError, RecursionError):
+        warnings.append(_failure(manifest, tool, "resposta inválida"))
+        return []
+    if skipped:
+        warnings.append(
+            f"Auditoria de dependências ignorou {skipped} dependência(s) "
+            f"sem versão fixada em {manifest}."
+        )
+    return findings
+
+
+def _failure(manifest: str, tool: str, detail: str) -> str:
+    return f"Auditoria de dependências falhou para {manifest} ({tool}, {detail})."
+
+
+def _safe_text(value: str) -> str:
+    return mask_text(value, _MAX_TEXT)
+
+
+def parse_pip_audit(payload: str, manifest: str) -> tuple[list[Finding], int]:
+    """Achados e número de dependências puladas."""
+    data = json.loads(payload)
+    packages = data.get("dependencies") if isinstance(data, dict) else None
+    if not isinstance(packages, list):
+        raise InvalidResponseError("saída do pip-audit sem a lista `dependencies`")
+    findings: dict[tuple[str, str], Finding] = {}
+    skipped = 0
+    for package in packages:
+        if not isinstance(package, dict):
+            continue
+        # O nome de uma entrada pulada pode ser a linha inteira, com URL e credencial.
+        if "skip_reason" in package:
+            skipped += 1
+            continue
+        name, version = package.get("name"), package.get("version")
+        if not isinstance(name, str) or not isinstance(version, str):
+            continue
+        for vulnerability in _dicts(package.get("vulns")):
+            identifier = vulnerability.get("id")
+            if not isinstance(identifier, str) or not identifier:
+                continue
+            evidence = f"Versão instalada: {version}"
+            fixes = vulnerability.get("fix_versions")
+            if isinstance(fixes, list) and fixes:
+                evidence += f"; corrigido em: {', '.join(map(str, fixes))}"
+            findings.setdefault(
+                (name, identifier),
+                Finding(
+                    id=f"pip-audit:{manifest}:{name}:{identifier}",
+                    analyzer=Analyzer.SECURITY,
+                    rule=identifier,
+                    title=_safe_text(f"Vulnerabilidade reportada em {name}"),
+                    file=manifest,
+                    evidence=_safe_text(evidence),
+                    # O pip-audit não informa severidade.
+                    raw_severity=Severity.HIGH,
+                ),
+            )
+    return list(findings.values()), skipped
+
+
+def parse_npm_audit(payload: str, manifest: str) -> list[Finding]:
+    """Um achado por advisory; itens de `via` em texto são só dependência transitiva."""
+    data = json.loads(payload)
+    if isinstance(data, dict) and "error" in data:
+        raise ToolReportedError("npm audit devolveu erro")
+    vulnerabilities = data.get("vulnerabilities") if isinstance(data, dict) else None
+    if not isinstance(vulnerabilities, dict):
+        raise InvalidResponseError("saída do npm audit sem o dicionário `vulnerabilities`")
+    findings: dict[tuple[str, str], Finding] = {}
+    for package, entry in vulnerabilities.items():
+        if not isinstance(entry, dict):
+            continue
+        via = entry.get("via")
+        for position, advisory in enumerate(via if isinstance(via, list) else []):
+            if not isinstance(advisory, dict):
+                continue
+            rule = _npm_rule(advisory, position)
+            severity = str(advisory.get("severity") or entry.get("severity")).lower()
+            title = _safe_text(str(advisory.get("title") or "sem título"))
+            affected = advisory.get("range") or entry.get("range") or "desconhecida"
+            findings.setdefault(
+                (package, rule),
+                Finding(
+                    id=f"npm-audit:{manifest}:{package}:{rule}",
+                    analyzer=Analyzer.SECURITY,
+                    rule=rule,
+                    title=_safe_text(f"Vulnerabilidade em {package}: {title}"),
+                    file=manifest,
+                    evidence=_safe_text(f"Pacote: {package}; faixa vulnerável: {affected}"),
+                    raw_severity=_NPM_SEVERITIES.get(severity, Severity.HIGH),
+                ),
+            )
+    return list(findings.values())
+
+
+def _npm_rule(advisory: dict[str, object], position: int) -> str:
+    match = _GHSA.search(str(advisory.get("url", "")))
+    if match:
+        return match.group(0).upper()
+    source = advisory.get("source")
+    if type(source) in (int, str) and _SAFE_SOURCE.fullmatch(str(source)):
+        return f"npm-{source}"
+    return f"npm-advisory-{position}"
+
+
+def _dicts(value: object) -> Iterator[dict[str, object]]:
+    if isinstance(value, list):
+        yield from (item for item in value if isinstance(item, dict))

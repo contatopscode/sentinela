@@ -28,7 +28,7 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
     analyzers: list[Analyzer] = []
     factories: dict[str, Analyzer] = {
         "qa": QAAnalyzer(),
-        "security": SecurityAnalyzer(),
+        "security": SecurityAnalyzer(warnings=tools_warnings),
         "performance": PerformanceAnalyzer(_warning_runner(tools_warnings)),
     }
     for name in context.enabled_analyzers:
@@ -48,12 +48,6 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
         tools_warnings.append(
             "Cobertura indisponível: instale pytest-cov para medir arquivos sem cobertura"
         )
-    if (
-        "security" in context.enabled_analyzers
-        and context.allow_network_audit
-        and find_executable("pip-audit") is None
-    ):
-        tools_warnings.append("Ferramenta opcional ausente: pip-audit")
     findings: list[Finding] = []
 
     if "qa" in context.enabled_analyzers and context.run_tests:

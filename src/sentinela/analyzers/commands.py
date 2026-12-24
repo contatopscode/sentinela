@@ -75,9 +75,10 @@ _NETWORK_ENVIRONMENT = frozenset(
         "PIP_INDEX_URL",
         "PIP_EXTRA_INDEX_URL",
         "PIP_CERT",
+        "NODE_EXTRA_CA_CERTS",
     }
 )
-_NETWORK_TOOLS = frozenset({"pip-audit"})
+_NETWORK_TOOLS = frozenset({"pip-audit", "npm"})
 
 
 def child_environment(

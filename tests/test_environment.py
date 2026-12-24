@@ -50,6 +50,17 @@ def test_network_settings_only_reach_network_tools() -> None:
     assert "HTTPS_PROXY" not in child_environment("bandit", source=_FAKE_ENV)
 
 
+def test_npm_receives_proxy_and_node_certificates() -> None:
+    source = {**_FAKE_ENV, "NODE_EXTRA_CA_CERTS": "/etc/exemplo.pem"}
+    npm = child_environment("npm", source=source)
+
+    assert npm["HTTPS_PROXY"] == "http://proxy.invalid:3128"
+    assert npm["NODE_EXTRA_CA_CERTS"] == "/etc/exemplo.pem"
+    assert "GITHUB_TOKEN" not in npm
+    for tool in ("bandit", "pytest"):
+        assert "NODE_EXTRA_CA_CERTS" not in child_environment(tool, source=source)
+
+
 def test_run_command_does_not_leak_parent_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
