@@ -13,7 +13,7 @@
 
 - `Finding` é produzido pelos analisadores.
 - `Decision` tem severidade, falso positivo, grupo de duplicidade, confiança e estado de validação.
-- `Report` combina achados, decisões, avisos e metadados da execução.
+- `Report` combina achados, decisões, sugestões, avisos e metadados da execução; as sugestões apontam ferramentas externas pela linguagem detectada.
 - `Classifier` recebe achados em lote e devolve decisões; explicações em texto livre não fazem parte do contrato.
 
 Saídas de modelo precisam conter uma decisão para cada ID enviado, sem IDs repetidos. Após três respostas inválidas no total, os achados mantêm sua severidade original com confiança zero e estado não classificado.

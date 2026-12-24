@@ -112,12 +112,16 @@ Ferramentas externas ausentes não interrompem os outros analisadores; o relató
 
 O Sentinela agrega resultados de ferramentas que emitem SARIF 2.1.0 em vez de reimplementar regras para cada linguagem. Duas entradas:
 
-- `--tool NOME` (repetível) ou `SENTINELA_TOOLS`, executando uma ferramenta do registro: `semgrep` e `trivy`. É opt-in porque essas ferramentas baixam regras ou bases da rede e precisam estar instaladas.
+- `--tool NOME` (repetível) ou `SENTINELA_TOOLS`, executando uma ferramenta do registro: `semgrep`, `trivy` e `ruff` (Python). É opt-in: as ferramentas precisam estar instaladas, e Semgrep e Trivy baixam regras ou bases da rede.
 - `--sarif-input ARQUIVO` (repetível) ou `SENTINELA_SARIF_INPUT`, agregando um SARIF já gerado por qualquer outra ferramenta.
 
 Cada resultado vira um achado com ferramenta, regra, arquivo, linha e severidade; supressões aceitas são descartadas. Quando a regra não declara analisador, as tags definem a área (segurança, performance ou qualidade). A mensagem passa pelo mascaramento antes de virar título e a evidência fica vazia; a máscara reconhece identificadores compostos (`DB_PASSWORD`, `AWS_SECRET_ACCESS_KEY`) e valores sem aspas, preferindo mascarar demais a vazar. URIs relativas são normalizadas, e a que aponta para fora da raiz fica só com o nome do arquivo. Ferramenta ausente, SARIF ilegível ou código de saída diferente de 0 viram aviso, sem derrubar o restante da revisão; com código de falha, a saída da ferramenta é descartada.
 
-As exclusões (`--exclude` e `SENTINELA_EXCLUDE`) são repassadas às ferramentas de `--tool` (`--exclude` no Semgrep; `--skip-dirs` e `--skip-files` no Trivy) e também filtram os achados delas. Caracteres especiais de glob vão escapados com `\`, para valerem literalmente. Quando não há forma segura de repassar (`[` no Semgrep; vírgula ou aspas no Trivy, e no Windows qualquer entrada que precise de escape), o relatório traz um aviso: a ferramenta pode ler o caminho, embora os achados dele continuem filtrados. Os arquivos de `--sarif-input` entram como foram gerados.
+Adaptadores com linguagem declarada (hoje, o `ruff`) só rodam quando ela é detectada pela extensão dos arquivos; se a ferramenta habilitada não se aplica, o relatório avisa. Sem nenhuma linguagem detectada, a ferramenta pedida roda mesmo assim. Quando há ferramenta compatível com uma linguagem detectada e ainda não habilitada, o relatório a sugere, com o comando `--tool`: em `suggestions` no JSON e na seção "Sugestões" do Markdown.
+
+O `ruff` usa a configuração do próprio repositório analisado, mas roda com `--no-cache`, `--no-fix` e `--no-fix-only`: não grava `.ruff_cache` nem aplica correções, mesmo que a configuração peça.
+
+As exclusões (`--exclude` e `SENTINELA_EXCLUDE`) são repassadas às ferramentas de `--tool` (`--exclude` no Semgrep; `--skip-dirs` e `--skip-files` no Trivy; um `--extend-exclude` por entrada no Ruff) e também filtram os achados delas. Caracteres especiais de glob vão escapados com `\`, para valerem literalmente. Quando não há forma segura de repassar (`[` no Semgrep; vírgula ou aspas no Trivy; vírgula no Ruff; e, no Windows, qualquer entrada que precise de escape no Trivy ou no Ruff), o relatório traz um aviso: a ferramenta pode ler o caminho, embora os achados dele continuem filtrados. Os arquivos de `--sarif-input` entram como foram gerados.
 
 Arquivos de texto acima de `SENTINELA_MAX_FILE_BYTES` (padrão 1 MiB) e arquivos binários ficam fora da varredura de segredos.
 
