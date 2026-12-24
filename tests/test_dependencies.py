@@ -549,9 +549,10 @@ def test_manifest_above_the_read_limit_warns(tmp_path: Path, name: str) -> None:
 _GITHUB_LIKE = "ghp_" + "A" * 36
 _ASSIGNMENT = 'token = "valor_secreto_1234"'
 _OPAQUE_SECRET = "sk-exampleSecret9876"
+_LOWER_CASE_SECRET = "sk-examplesecret9876"
 
 
-@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT, _OPAQUE_SECRET])
+@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT, _OPAQUE_SECRET, _LOWER_CASE_SECRET])
 def test_pip_audit_identifiers_are_sanitized(tmp_path: Path, secret: str) -> None:
     other = secret.replace("A", "B").replace("1234", "5678").replace("9876", "4321")
     payload = json.dumps(
@@ -584,7 +585,7 @@ def test_pip_audit_identifiers_are_sanitized(tmp_path: Path, secret: str) -> Non
         assert secret not in serialized
 
 
-@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT, _OPAQUE_SECRET])
+@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT, _OPAQUE_SECRET, _LOWER_CASE_SECRET])
 def test_npm_audit_identifiers_are_sanitized(tmp_path: Path, secret: str) -> None:
     advisory = {"source": secret, "title": "falha", "range": "<1.0.0", "url": ""}
     payload = json.dumps({"vulnerabilities": {secret: {"via": [advisory, advisory]}}})

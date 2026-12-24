@@ -24,6 +24,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- O mascaramento reconhece chaves com prefixo `sk-`: nomes de pacote e identificadores nesse formato viram identificador opaco na auditoria de dependências, e o valor não aparece no JSON, no SARIF nem no texto enviado ao classificador.
 - A evidência dos achados de segredo da varredura local passa a ser só o marcador `[SEGREDO:mascarado]`: o resto da linha podia carregar pedaço do valor para o relatório e para o classificador.
 - O coletor poda os diretórios excluídos antes de descer neles, em vez de listar tudo e filtrar depois, o que acelera repositórios com `node_modules`.
 - SARIF passa a incluir `$schema`, versão da ferramenta, descrições e ajuda das regras, `ruleIndex`, tags e `security-severity` nas regras de segurança. Achados sem arquivo viram notificações da execução, e achados de arquivo inteiro apontam para a linha 1.

@@ -217,6 +217,12 @@ def test_masking_covers_all_finding_text_fields() -> None:
     assert mask_text("api_key='local-demo-value-123'").find("local-demo-value-123") == -1
 
 
+def test_mask_text_hides_sk_tokens_but_not_short_names() -> None:
+    assert "sk-examplesecret9876" not in mask_text("chave sk-examplesecret9876 aqui")
+    assert "sk-exampleSecret9876" not in mask_text("sk-exampleSecret9876")
+    assert mask_text("sk-learn") == "sk-learn"
+
+
 def test_cache_reuses_decision_and_remaps_finding_id(tmp_path: Path) -> None:
     class CountingClassifier:
         name = "counting"
