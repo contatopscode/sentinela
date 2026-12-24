@@ -80,7 +80,8 @@ def test_languages_do_not_depend_on_text_limits(
     tmp_path: Path, name: str, content: bytes, max_bytes: int
 ) -> None:
     (tmp_path / name).write_bytes(content)
-    _write(tmp_path, "notas.md", "# notas\n")
+    # Conteúdo curto o bastante para caber no limite mesmo com CRLF do Windows.
+    _write(tmp_path, "notas.md", "# n\n")
 
     context = collect_context(tmp_path, max_file_bytes=max_bytes)
 
