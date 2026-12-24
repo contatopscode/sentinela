@@ -70,17 +70,19 @@ def test_languages_are_detected_by_frequency(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "content"),
+    ("name", "content", "max_bytes"),
     [
-        ("app.py", b"import os\n"),
-        ("blob.py", b"\x00import os\n"),
+        ("app.py", b"import os\n", 8),
+        ("blob.py", b"\x00import os\n", 1_000_000),
     ],
 )
-def test_languages_do_not_depend_on_text_limits(tmp_path: Path, name: str, content: bytes) -> None:
+def test_languages_do_not_depend_on_text_limits(
+    tmp_path: Path, name: str, content: bytes, max_bytes: int
+) -> None:
     (tmp_path / name).write_bytes(content)
     _write(tmp_path, "notas.md", "# notas\n")
 
-    context = collect_context(tmp_path, max_file_bytes=8)
+    context = collect_context(tmp_path, max_file_bytes=max_bytes)
 
     assert {path.name for path in context.text_files} == {"notas.md"}
     assert set(context.languages) == {"python", "markdown"}
