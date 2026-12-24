@@ -112,7 +112,9 @@ class OpenAIClassifier:
                 ]
         return [
             Decision(
-                finding_id=item.id,
+                # O fallback precisa devolver o ID original do achado, e não o ID
+                # redigido que foi enviado ao provedor.
+                finding_id=id_map[item.id],
                 severity=item.raw_severity,
                 confidence=0,
                 classified=False,

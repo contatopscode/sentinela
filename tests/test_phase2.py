@@ -81,6 +81,7 @@ def test_openai_classifier_retries_invalid_output_twice_then_marks_unclassified(
     (decision,) = classifier.classify([_finding()])
 
     assert len(responses.calls) == 3
+    assert decision.finding_id == "finding-1"
     assert decision.confidence == 0
     assert decision.classified is False
     assert decision.severity is Severity.HIGH
