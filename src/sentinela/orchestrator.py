@@ -129,6 +129,11 @@ def _external_findings(context: AnalysisContext, warnings: list[str]) -> list[Fi
         if find_executable(adapter.executable) is None:
             warnings.append(f"Ferramenta opcional ausente: {adapter.executable}")
             continue
+        warnings.extend(
+            f'Exclusão "{entry}" não repassada ao {adapter.name}: a ferramenta pode ler '
+            "esse caminho (os achados dele continuam fora do relatório)."
+            for entry in adapter.unforwarded_excludes(context.excludes)
+        )
         try:
             findings.extend(run_adapter(adapter, context, run_command))
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:

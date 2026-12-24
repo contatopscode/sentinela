@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from sentinela.adapters.tools import ADAPTERS, ToolAdapter, run_adapter
-from sentinela.collector import AnalysisContext
+from sentinela.collector import DEFAULT_EXCLUDES, AnalysisContext
 from sentinela.config import load_settings
 from sentinela.models import Analyzer
 from sentinela.orchestrator import review
@@ -152,12 +152,86 @@ def test_trivy_receives_the_exclusions(tmp_path: Path) -> None:
     assert command[-1] == str(tmp_path)
 
 
-@pytest.mark.parametrize("name", ["semgrep", "trivy"])
-def test_literal_entries_are_not_turned_into_globs(tmp_path: Path, name: str) -> None:
-    """O coletor compara literalmente; como glob, `[id]` excluiria a pasta `i`."""
-    command = ADAPTERS[name].command(tmp_path, ("app/[id]", "a,b", "*.log", "!x"))
+def test_semgrep_escapes_special_characters() -> None:
+    adapter = ADAPTERS["semgrep"]
+    excludes = ("*.log", "a?b", "!x", "#y", "a,b", "{c}", "app/[id]")
 
-    assert command == ADAPTERS[name].command(tmp_path)
+    command = adapter.command(Path("."), excludes)
+
+    assert [item for item in command if item.startswith("--exclude=")] == [
+        r"--exclude=\*.log",
+        r"--exclude=a\?b",
+        r"--exclude=\!x",
+        r"--exclude=\#y",
+        "--exclude=a,b",
+        "--exclude={c}",
+    ]
+    assert adapter.unforwarded_excludes(excludes) == ["app/[id]"]
+
+
+def test_trivy_escapes_special_characters(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sentinela.adapters.tools._WINDOWS", False)
+    adapter = ADAPTERS["trivy"]
+    excludes = ("app/[id]", "*.log", "a,b", 'a"b')
+
+    command = adapter.command(Path("."), excludes)
+
+    assert r"--skip-dirs=app/\[id\]" in command
+    assert r"--skip-files=**/\*.log" in command
+    assert not any("a,b" in item or 'a"b' in item for item in command)
+    assert adapter.unforwarded_excludes(excludes) == ["a,b", 'a"b']
+
+
+def test_trivy_does_not_rely_on_escapes_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sentinela.adapters.tools._WINDOWS", True)
+    excludes = ("private[id]", "docs")
+
+    assert ADAPTERS["trivy"].unforwarded_excludes(excludes) == ["private[id]"]
+    assert "--skip-dirs=docs" in ADAPTERS["trivy"].command(Path("."), excludes)
+
+
+@pytest.mark.parametrize(
+    ("name", "entry"),
+    [("semgrep", "private[id]"), ("trivy", "a,b")],
+)
+def test_unforwarded_exclusion_warns_and_still_filters(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, entry: str
+) -> None:
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    sarif = _sarif().replace("src/app.ts", f"{entry}/app.ts")
+    monkeypatch.setattr(
+        "sentinela.orchestrator.run_command", lambda command, context: (0, sarif, "")
+    )
+
+    report = review(_context(tmp_path, enabled_tools=(name,), excludes=(entry, "docs")))
+
+    assert report.findings == ()
+    warning = (
+        f'Exclusão "{entry}" não repassada ao {name}: a ferramenta pode ler '
+        "esse caminho (os achados dele continuam fora do relatório)."
+    )
+    assert report.warnings == (warning,)
+
+
+@pytest.mark.parametrize("name", ["semgrep", "trivy"])
+def test_simple_exclusions_do_not_warn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    calls: list[list[str]] = []
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        calls.append(command)
+        return 0, _sarif(), ""
+
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.run_command", runner)
+    excludes = (*DEFAULT_EXCLUDES, "docs", "utils/legado")
+
+    report = review(_context(tmp_path, enabled_tools=(name,), excludes=excludes))
+
+    assert report.warnings == ()
+    assert any(item.endswith("=docs") for item in calls[0])
+    assert any(item.endswith("utils/legado") for item in calls[0])
 
 
 def test_run_adapter_passes_and_enforces_the_exclusions(tmp_path: Path) -> None:

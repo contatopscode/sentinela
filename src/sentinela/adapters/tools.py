@@ -7,6 +7,8 @@ A seleção vem de `SENTINELA_TOOLS` ou da flag `--tool`.
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,39 +18,42 @@ from sentinela.collector import AnalysisContext, is_excluded
 from sentinela.models import Analyzer, Finding
 
 CommandRunner = Callable[[list[str], AnalysisContext], tuple[int, str, str]]
-ExcludeArgs = Callable[[tuple[str, ...]], list[str]]
+# Flags que excluem literalmente uma entrada, ou None se não houver forma segura.
+ExcludeArgs = Callable[[str], list[str] | None]
 
-# O coletor compara as exclusões literalmente. Como glob, `[id]` excluiria a pasta
-# `i` e esconderia achados, então essas entradas ficam só no filtro dos achados.
-# A vírgula separa valores nas flags de lista do Trivy.
-_NOT_LITERAL = frozenset("*?[{\\,")
-
-
-def _literal_excludes(excludes: tuple[str, ...]) -> list[str]:
-    cleaned = (entry.strip("/") for entry in excludes)
-    return [
-        entry
-        for entry in cleaned
-        if entry and not entry.startswith("!") and not _NOT_LITERAL.intersection(entry)
-    ]
+# O coletor compara as exclusões literalmente: o que é especial para o glob da
+# ferramenta leva "\", escape previsto no gitignore (Semgrep) e no doublestar (Trivy).
+_SEMGREP_SPECIAL = re.compile(r"[*?\\]|^[!#]")
+_TRIVY_SPECIAL = re.compile(r"[*?\[\]{}\\]")
+# O Semgrep não suporta padrões com colchetes e os descarta sem erro.
+_SEMGREP_UNSAFE = frozenset("[\r\n")
+# As flags de lista do Trivy leem o valor como CSV.
+_TRIVY_UNSAFE = frozenset(',"\r\n')
+# No Windows o Trivy converte "\" em "/", o que desfaz o escape.
+_WINDOWS = os.name == "nt"
 
 
-def _semgrep_excludes(excludes: tuple[str, ...]) -> list[str]:
+def _semgrep_excludes(entry: str) -> list[str] | None:
     """Sintaxe do gitignore: nome simples vale em qualquer nível, "/a/b" é ancorado."""
-    return [
-        f"--exclude=/{entry}" if "/" in entry else f"--exclude={entry}"
-        for entry in _literal_excludes(excludes)
-    ]
+    if _SEMGREP_UNSAFE.intersection(entry):
+        return None
+    pattern = _SEMGREP_SPECIAL.sub(r"\\\g<0>", entry)
+    return [f"--exclude=/{pattern}" if "/" in entry else f"--exclude={pattern}"]
 
 
-def _trivy_excludes(excludes: tuple[str, ...]) -> list[str]:
+def _trivy_excludes(entry: str) -> list[str] | None:
     """Globs relativos à raiz; nome simples precisa também de "**/" para os demais níveis."""
-    options: list[str] = []
-    for entry in _literal_excludes(excludes):
-        patterns = (entry,) if "/" in entry else (entry, f"**/{entry}")
-        for pattern in patterns:
-            options.extend((f"--skip-dirs={pattern}", f"--skip-files={pattern}"))
-    return options
+    if _TRIVY_UNSAFE.intersection(entry):
+        return None
+    pattern = _TRIVY_SPECIAL.sub(r"\\\g<0>", entry)
+    if _WINDOWS and pattern != entry:
+        return None
+    patterns = (pattern,) if "/" in entry else (pattern, f"**/{pattern}")
+    return [f"{flag}={item}" for item in patterns for flag in ("--skip-dirs", "--skip-files")]
+
+
+def _entries(excludes: tuple[str, ...]) -> list[str]:
+    return [entry for entry in (item.strip("/") for item in excludes) if entry]
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,8 +70,17 @@ class ToolAdapter:
     ok_codes: tuple[int, ...] = (0,)
 
     def command(self, root: Path, excludes: tuple[str, ...] = ()) -> list[str]:
-        options = self.exclude_args(excludes) if self.exclude_args else []
+        options = [
+            option for entry in _entries(excludes) for option in self._exclude_options(entry) or ()
+        ]
         return [self.executable, *self.args, *options, str(root)]
+
+    def unforwarded_excludes(self, excludes: tuple[str, ...]) -> list[str]:
+        """Entradas que ficam fora do comando: a ferramenta pode ler esses caminhos."""
+        return [entry for entry in _entries(excludes) if self._exclude_options(entry) is None]
+
+    def _exclude_options(self, entry: str) -> list[str] | None:
+        return self.exclude_args(entry) if self.exclude_args else None
 
     def applies_to(self, languages: tuple[str, ...]) -> bool:
         """Sem linguagens declaradas a ferramenta serve para qualquer repositório."""
