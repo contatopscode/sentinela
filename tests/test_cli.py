@@ -293,6 +293,66 @@ def test_arquivo_omitido_reprova_o_gate(
         assert "erro de leitura" in captured.out
 
 
+def test_binario_grande_nao_reprova_o_gate(
+    projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    (projeto / "grande.bin").write_bytes(b"\x00" + b"x" * 2048)
+    monkeypatch.setenv("SENTINELA_MAX_FILE_BYTES", "1024")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 0
+
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "não lido" not in captured.out
+
+
+def test_diretorio_omitido_reprova_o_gate(
+    projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+) -> None:
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    bloqueado = projeto / "bloqueado"
+
+    def walk_falho(top: str | Path, *, onerror=None, **kwargs):
+        erro = PermissionError("sem permissao")
+        erro.filename = str(bloqueado)
+        if onerror is not None:
+            onerror(erro)
+        yield str(top), [], ["app.py"]
+
+    monkeypatch.setattr("sentinela.collector.os.walk", walk_falho)
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    captured = capsys.readouterr()
+    assert "Diretório não lido: bloqueado" in captured.out
+    assert "SENTINELA_MAX_FILE_BYTES" in captured.err
+
+
+def test_baseline_nao_suprime_corpo_de_chave_privada_trocado(
+    projeto: Path, tmp_path: Path, capsys
+) -> None:
+    cabecalho = "-----BEGIN RSA PRIVATE KEY-----\n"
+    rodape = "-----END RSA PRIVATE KEY-----\n"
+    (projeto / "app.py").write_text(cabecalho + "QUJDREVGR0g=\n" + rodape, encoding="utf-8")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "app.py").write_text(cabecalho + "WFlaV1VU\n" + rodape, encoding="utf-8")
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == _MENSAGEM_DO_GATE
+    texto = destino.read_text(encoding="utf-8")
+    assert "QUJDREVGR0g" not in texto
+    assert "WFlaV1VU" not in texto
+
+
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
     (projeto / "app.py").unlink()
     (projeto / "tests").mkdir()

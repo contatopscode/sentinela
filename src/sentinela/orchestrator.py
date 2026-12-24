@@ -17,7 +17,11 @@ from sentinela.analyzers.qa import QAAnalyzer
 from sentinela.analyzers.security import SecurityAnalyzer
 from sentinela.classify.base import Classifier
 from sentinela.collector import AnalysisContext
-from sentinela.guardrails import AVISO_ARQUIVO_OMITIDO, cap_findings
+from sentinela.guardrails import (
+    AVISO_ARQUIVO_OMITIDO,
+    AVISO_DIRETORIO_OMITIDO,
+    cap_findings,
+)
 from sentinela.models import ExecutionMetadata, Finding, Report
 
 
@@ -25,7 +29,7 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
     started = monotonic()
     tools_warnings: list[str] = [
         f"{AVISO_ARQUIVO_OMITIDO}{entry}" for entry in context.omitted_files
-    ]
+    ] + [f"{AVISO_DIRETORIO_OMITIDO}{entry}" for entry in context.omitted_directories]
     analyzers: list[Analyzer] = []
     qa = QAAnalyzer(warnings=tools_warnings)
     factories: dict[str, Analyzer] = {

@@ -150,6 +150,8 @@ def _match_secret(line: str, suffix: str) -> str | None:
 
 
 SECRET_MARKER = "[SEGREDO:mascarado]"
+_PRIVATE_KEY_END = re.compile(r"-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
+_MAX_KEY_BLOCK_LINES = 512
 
 # Mensagem de ferramenta externa é texto livre, e aqui mascarar demais é melhor do
 # que vazar. A palavra-chave vale no meio ou no fim de um identificador composto
@@ -206,6 +208,24 @@ def mask_secrets(text: str) -> str:
     return mask_text(masked)
 
 
+def _secret_material(rule: str, line: str, lines: list[str], index: int) -> str:
+    """Texto cuja troca muda a identidade do achado, sem guardar o segredo.
+
+    Segredo de uma linha usa a própria linha. Chave privada é um bloco: o corpo
+    também entra, senão trocar a chave mantendo o cabeçalho não mudaria o achado.
+    O bloco é limitado em linhas para não varrer o arquivo inteiro a cada cabeçalho.
+    """
+    if rule != "private-key":
+        return line.strip()
+    block = [line.strip()]
+    limit = min(len(lines), index + _MAX_KEY_BLOCK_LINES)
+    for following in lines[index + 1 : limit]:
+        block.append(following.strip())
+        if _PRIVATE_KEY_END.search(following):
+            break
+    return "\n".join(block)
+
+
 class SecurityAnalyzer:
     name = "security"
 
@@ -240,10 +260,12 @@ class SecurityAnalyzer:
                     f"de segredos ({type(exc).__name__})"
                 )
                 continue
-            for number, line in enumerate(lines, start=1):
+            for index, line in enumerate(lines):
+                number = index + 1
                 rule = _match_secret(line, path.suffix.lower())
                 if rule is None:
                     continue
+                material = _secret_material(rule, line, lines, index)
                 findings.append(
                     Finding(
                         id=f"{rule}:{relative}:{number}",
@@ -255,9 +277,9 @@ class SecurityAnalyzer:
                         # Só o marcador: qualquer resto da linha pode ser pedaço do
                         # valor (ou outro segredo) que o padrão não delimitou.
                         evidence=SECRET_MARKER,
-                        # Hash da linha: trocar o segredo no mesmo local muda a
+                        # Hash do conteúdo: trocar o segredo no mesmo local muda a
                         # identidade do achado, sem guardar o valor em texto.
-                        fingerprint=content_fingerprint(line.strip()),
+                        fingerprint=content_fingerprint(material),
                         raw_severity=Severity.HIGH,
                     )
                 )

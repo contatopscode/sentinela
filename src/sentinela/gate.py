@@ -8,6 +8,7 @@ from pathlib import Path
 from sentinela.fingerprint import content_fingerprint
 from sentinela.guardrails import (
     AVISO_ARQUIVO_OMITIDO,
+    AVISO_DIRETORIO_OMITIDO,
     AVISO_TRUNCAMENTO,
     ORDEM_SEVERIDADE,
 )
@@ -74,7 +75,10 @@ def is_truncated(report: Report) -> bool:
 
 def has_omitted_files(report: Report) -> bool:
     """Algum arquivo de texto ficou fora da varredura? Varredura incompleta não aprova."""
-    return any(warning.startswith(AVISO_ARQUIVO_OMITIDO) for warning in report.warnings)
+    return any(
+        warning.startswith((AVISO_ARQUIVO_OMITIDO, AVISO_DIRETORIO_OMITIDO))
+        for warning in report.warnings
+    )
 
 
 def blocking_findings(

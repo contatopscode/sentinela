@@ -69,8 +69,13 @@ def test_detecta_arquivo_omitido() -> None:
         summary="Revisão concluída",
         warnings=("Arquivo não lido: grande.txt: acima do limite de 1024 bytes",),
     )
+    diretorio = Report(
+        summary="Revisão concluída",
+        warnings=("Diretório não lido: privado: erro ao percorrer (PermissionError)",),
+    )
 
     assert has_omitted_files(omitido)
+    assert has_omitted_files(diretorio)
     assert not has_omitted_files(Report(summary="Revisão concluída"))
     assert not has_omitted_files(
         Report(summary="Revisão concluída", warnings=("Ferramenta opcional ausente: bandit",))

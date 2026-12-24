@@ -66,6 +66,37 @@ def test_unreadable_file_is_recorded_as_omitted(
     assert context.omitted_files == ("ilegivel.txt: erro de leitura (PermissionError)",)
 
 
+def test_oversized_binary_is_not_recorded_as_omitted(tmp_path: Path) -> None:
+    _write(tmp_path, "ok.txt", "texto\n")
+    (tmp_path / "grande.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00" + b"x" * 4096)
+
+    context = collect_context(tmp_path, max_file_bytes=1024)
+
+    assert {path.name for path in context.text_files} == {"ok.txt"}
+    assert context.omitted_files == ()
+
+
+def test_unreadable_directory_is_recorded_as_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bloqueado = tmp_path / "bloqueado"
+
+    def walk_falho(top: str | Path, *, onerror=None, **kwargs):
+        erro = PermissionError("sem permissao")
+        erro.filename = str(bloqueado)
+        if onerror is not None:
+            onerror(erro)
+        yield str(top), [], ["ok.txt"]
+
+    _write(tmp_path, "ok.txt")
+    monkeypatch.setattr("sentinela.collector.os.walk", walk_falho)
+
+    context = collect_context(tmp_path)
+
+    assert [path.name for path in context.text_files] == ["ok.txt"]
+    assert context.omitted_directories == ("bloqueado: erro ao percorrer (PermissionError)",)
+
+
 def test_declarations_and_minified_bundles_are_not_project_code(tmp_path: Path) -> None:
     _write(tmp_path, "types/env.d.ts", 'declare const password: "exemplo-de-declaracao";\n')
     _write(tmp_path, "public/vendor.min.js", 'var e={password:"valor-de-bundle"};\n')

@@ -137,6 +137,23 @@ def test_achado_de_segredo_continua_sendo_reportado(tmp_path: Path) -> None:
     assert finding.file == "app.py"
 
 
+def test_impressao_digital_cobre_corpo_de_chave_privada(tmp_path: Path) -> None:
+    source = tmp_path / "chave.pem"
+    cabecalho = "-----BEGIN RSA PRIVATE KEY-----\n"
+    rodape = "-----END RSA PRIVATE KEY-----\n"
+    source.write_text(cabecalho + "QUJDREVGR0g=\n" + rodape, encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    (primeiro,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    source.write_text(cabecalho + "WFlaV1VU\n" + rodape, encoding="utf-8")
+    (segundo,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert primeiro.id == segundo.id == "private-key:chave.pem:1"
+    assert primeiro.fingerprint
+    assert primeiro.fingerprint != segundo.fingerprint
+    assert "QUJDREVGR0g" not in primeiro.fingerprint
+    assert "WFlaV1VU" not in segundo.fingerprint
+
+
 def test_impressao_digital_distingue_segredo_na_mesma_linha(tmp_path: Path) -> None:
     source = tmp_path / "app.py"
     source.write_text('API_KEY = "' + SEGREDO + '"\n', encoding="utf-8")

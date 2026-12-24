@@ -124,14 +124,14 @@ def _text_file_issue(path: Path, *, max_bytes: int) -> str | None:
     tamanho e erro de leitura) deixam a varredura incompleta e são registrados.
     """
     try:
-        if path.stat().st_size > max_bytes:
-            return f"acima do limite de {max_bytes} bytes"
         with path.open("rb") as handle:
             chunk = handle.read(8192)
+        if b"\x00" in chunk:
+            return _BINARY_ISSUE
+        if path.stat().st_size > max_bytes:
+            return f"acima do limite de {max_bytes} bytes"
     except OSError as exc:
         return f"erro de leitura ({type(exc).__name__})"
-    if b"\x00" in chunk:
-        return _BINARY_ISSUE
     return None
 
 
@@ -162,6 +162,8 @@ class AnalysisContext:
     text_files: tuple[Path, ...] | None = None
     # Arquivos de texto que ficaram fora da leitura (tamanho ou erro de leitura).
     omitted_files: tuple[str, ...] = ()
+    # Diretórios que o percurso não conseguiu ler (permissão ou falha do sistema).
+    omitted_directories: tuple[str, ...] = ()
     languages: tuple[str, ...] = ()
     run_tests: bool = False
     allow_network_audit: bool = False
@@ -225,13 +227,24 @@ def collect_context(
     script_files: list[Path] = []
     text_files: list[Path] = []
     omitted_files: list[str] = []
+    omitted_directories: list[str] = []
+
+    def on_walk_error(error: OSError) -> None:
+        raw = error.filename if error.filename is not None else os.fspath(resolved)
+        path = Path(os.fsdecode(raw))
+        try:
+            relative = path.relative_to(resolved).as_posix()
+        except ValueError:
+            relative = path.name
+        omitted_directories.append(f"{relative}: erro ao percorrer ({type(error).__name__})")
+
     # Todo caminho não excluído conta para a detecção de linguagem, inclusive
     # arquivo grande ou binário: os limites de leitura não escondem a linguagem.
     language_files: list[Path] = []
     # Manifestos também ignoram os limites de leitura: quem os lê é o auditor.
     dependency_files: list[Path] = []
     package_json_files: list[Path] = []
-    for directory, dirnames, filenames in os.walk(resolved):
+    for directory, dirnames, filenames in os.walk(resolved, onerror=on_walk_error):
         base = Path(directory)
         relative_dir = base.relative_to(resolved)
         # Poda diretórios excluídos antes de descer (node_modules pode ter milhares de arquivos).
@@ -275,6 +288,7 @@ def collect_context(
         script_files=tuple(sorted(script_files)),
         text_files=ordered_text,
         omitted_files=tuple(sorted(omitted_files)),
+        omitted_directories=tuple(sorted(omitted_directories)),
         languages=detect_languages(language_files),
         run_tests=run_tests,
         allow_network_audit=allow_network_audit,

@@ -180,9 +180,9 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             if has_omitted_files(report):
                 print(
-                    "sentinela: gate reprovado: a varredura não leu todo arquivo de texto "
-                    "(limite SENTINELA_MAX_FILE_BYTES ou erro de leitura); "
-                    "veja os avisos do relatório.",
+                    "sentinela: gate reprovado: a varredura não leu todo o conteúdo "
+                    "(limite SENTINELA_MAX_FILE_BYTES, erro de leitura ou diretório "
+                    "inacessível); veja os avisos do relatório.",
                     file=sys.stderr,
                 )
                 return 1

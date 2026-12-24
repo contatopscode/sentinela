@@ -9,6 +9,7 @@ from sentinela.models import Finding, Severity
 ORDEM_SEVERIDADE = {severity: index for index, severity in enumerate(Severity)}
 AVISO_TRUNCAMENTO = "Achados limitados a "
 AVISO_ARQUIVO_OMITIDO = "Arquivo não lido: "
+AVISO_DIRETORIO_OMITIDO = "Diretório não lido: "
 
 
 def cap_findings(findings: list[Finding], limit: int) -> tuple[list[Finding], str | None]:
