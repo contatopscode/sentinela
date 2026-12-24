@@ -20,10 +20,10 @@ Saídas de modelo precisam conter uma decisão para cada ID enviado, sem IDs rep
 
 ## Guardrails
 
-- Processos externos usam argumentos separados, sem shell, com timeout e ambiente mínimo; variáveis extras só por `SENTINELA_PASSTHROUGH_ENV`, e proxy/certificados só para `pip-audit` e `npm`.
+- Processos externos usam argumentos separados, sem shell, com timeout e ambiente mínimo; variáveis extras só por `SENTINELA_PASSTHROUGH_ENV`, e proxy/certificados só para `pip-audit` e `npm`, que nunca recebem `PYTHONPATH` nem `PYTHONHOME`.
 - O coletor nunca segue arquivos Python simbólicos nem varre `.git`, ambientes virtuais ou `site-packages`.
 - Testes do alvo precisam de autorização explícita e devem rodar em isolamento para código não confiável.
-- O acesso de rede a advisories requer `--network-audit`. Os auditores rodam num diretório temporário, fora do repositório; `requirements*.txt` é auditado sem pip, e `pyproject.toml` com dependência por URL, caminho ou opção do pip é ignorado.
+- O acesso de rede a advisories requer `--network-audit`. Os auditores rodam num diretório temporário, fora do repositório; `requirements*.txt` é auditado sem pip, e `pyproject.toml` com dependência por URL, caminho ou opção do pip é ignorado. `requirements*.txt` com inclusão `-r`/`--requirement` é recusado com aviso, assim como manifesto Python ilegível ou acima do limite de leitura. Nomes e identificadores devolvidos pelos auditores que pareçam segredo ou fujam do formato esperado viram um hash em `id` e `rule`.
 - O modo fake não usa rede nem segredo.
 - As chamadas ao modelo exigem escolha explícita do provedor, chave configurada, identificador de modelo e preços por token.
 - O número de achados, tamanho dos trechos, lotes, tokens de saída, timeouts e tamanho do relatório têm limites configuráveis.

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import codecs
 import json
 import os
 import re
+import shlex
 import tempfile
 import tomllib
 from collections.abc import Iterator
 from dataclasses import replace
+from hashlib import sha256
 from pathlib import Path
 
 from sentinela.analyzers.base import CommandRunner
@@ -29,6 +32,20 @@ _NPM_SEVERITIES = {
 }
 _GHSA = re.compile(r"(?i)GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}")
 _SAFE_SOURCE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+_SAFE_COMPONENT = re.compile(r"[A-Za-z0-9@][A-Za-z0-9._/@+-]{0,127}")
+
+# Espelham o pip_requirements_parser, que o pip-audit usa: o que ele entende como
+# inclusão precisa ser visto aqui, inclusive a codificação declarada no arquivo.
+_COMMENT = re.compile(r"(^|\s+)(#.*)$")
+_ENCODING = re.compile(rb"coding[:=]\s*([-\w.]+)")
+# BOMs maiores primeiro: o de UTF-32 LE começa com os mesmos bytes do de UTF-16 LE.
+_BOMS = (
+    (codecs.BOM_UTF32_LE, "utf-32-le"),
+    (codecs.BOM_UTF32_BE, "utf-32-be"),
+    (codecs.BOM_UTF8, "utf-8"),
+    (codecs.BOM_UTF16_LE, "utf-16-le"),
+    (codecs.BOM_UTF16_BE, "utf-16-be"),
+)
 
 # Só nome, extras e versões de índice. O pip-audit grava as dependências do
 # pyproject num requirements sem validar, e ali URL, caminho ou opção do pip fariam
@@ -100,10 +117,22 @@ def _command(path: Path, manifest: str, max_bytes: int, warnings: list[str]) -> 
     absolute = path.absolute()
     kind = manifest_kind(path.name)
     if kind is ManifestKind.REQUIREMENTS:
+        raw = _read_manifest(absolute, manifest, max_bytes, warnings)
+        if raw is None:
+            return None
+        if _has_include(raw):
+            warnings.append(
+                f"Auditoria de dependências ignorou {manifest}: há inclusão por "
+                "-r/--requirement, que o modo congelado não lê."
+            )
+            return None
         # Modo congelado: sem venv e sem pip, logo sem executar código do repositório.
         return ["pip-audit", "--format", "json", "--no-deps", "--disable-pip", "-r", str(absolute)]
     if kind is ManifestKind.PYPROJECT:
-        dependencies = _project_dependencies(absolute, max_bytes)
+        raw = _read_manifest(absolute, manifest, max_bytes, warnings)
+        if raw is None:
+            return None
+        dependencies = _project_dependencies(raw)
         if not dependencies:
             return None
         if not all(map(_is_index_requirement, dependencies)):
@@ -133,15 +162,72 @@ def _is_index_requirement(item: str) -> bool:
     )
 
 
-def _project_dependencies(path: Path, max_bytes: int) -> list[str]:
-    """`[project].dependencies` lido com limite; qualquer problema vira lista vazia."""
+def _read_manifest(path: Path, manifest: str, max_bytes: int, warnings: list[str]) -> bytes | None:
+    """Conteúdo do manifesto Python, ou None (com aviso) se não der para lê-lo inteiro."""
     try:
         with path.open("rb") as handle:
             raw = handle.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            return []
+    except OSError as exc:
+        warnings.append(_failure(manifest, "pip-audit", type(exc).__name__))
+        return None
+    if len(raw) > max_bytes:
+        warnings.append(_failure(manifest, "pip-audit", "arquivo acima do limite"))
+        return None
+    return raw
+
+
+def _has_include(raw: bytes) -> bool:
+    return any(map(_is_include, _logical_lines(_decode_requirements(raw))))
+
+
+def _decode_requirements(raw: bytes) -> str:
+    for bom, encoding in _BOMS:
+        if raw.startswith(bom):
+            return raw[len(bom) :].decode(encoding, "replace")
+    for line in raw.split(b"\n")[:2]:
+        if line.startswith(b"#") and (declared := _ENCODING.search(line)):
+            try:
+                return raw.decode(declared.group(1).decode("ascii"), "replace")
+            except (LookupError, ValueError):
+                break
+    return raw.decode("utf-8", "replace")
+
+
+def _logical_lines(text: str) -> Iterator[str]:
+    """Linhas com as continuações por barra invertida unidas e sem comentários."""
+    pending: list[str] = []
+    for line in text.splitlines():
+        comment = _COMMENT.match(line)
+        if line.endswith("\\") and not comment:
+            pending.append(line.strip("\\"))
+            continue
+        # O espaço mantém o comentário reconhecível depois da união.
+        pending.append(f" {line}" if comment else line)
+        yield _COMMENT.sub("", "".join(pending)).strip()
+        pending = []
+    if pending:
+        yield _COMMENT.sub("", "".join(pending)).strip()
+
+
+def _is_include(line: str) -> bool:
+    # A inclusão pode vir depois de outra opção (`--pre -r base.txt`).
+    tokens = line.split(" ")
+    start = next((index for index, token in enumerate(tokens) if token.startswith("-")), None)
+    if start is None:
+        return False
+    options = " ".join(tokens[start:])
+    try:
+        words = shlex.split(options)
+    except ValueError:
+        words = options.split()
+    return any(word.startswith(("-r", "--requirement")) for word in words)
+
+
+def _project_dependencies(raw: bytes) -> list[str]:
+    """`[project].dependencies`; TOML inválido ou sem lista estática vira lista vazia."""
+    try:
         project = tomllib.loads(raw.decode("utf-8")).get("project")
-    except (OSError, ValueError, RecursionError):
+    except (ValueError, RecursionError):
         return []
     dependencies = project.get("dependencies") if isinstance(project, dict) else None
     if not isinstance(dependencies, list):
@@ -184,6 +270,17 @@ def _safe_text(value: str) -> str:
     return mask_text(value, _MAX_TEXT)
 
 
+def _digest(value: str) -> str:
+    return sha256(value.encode("utf-8", "replace")).hexdigest()[:12]
+
+
+def _safe_component(value: str, fallback: str) -> str:
+    """Parte de `id`/`rule` vinda do auditor: o valor, se inofensivo, senão um hash dele."""
+    if mask_text(value, 128) == value and _SAFE_COMPONENT.fullmatch(value):
+        return value
+    return f"{fallback}-{_digest(value)}"
+
+
 def parse_pip_audit(payload: str, manifest: str) -> tuple[list[Finding], int]:
     """Achados e número de dependências puladas."""
     data = json.loads(payload)
@@ -210,13 +307,15 @@ def parse_pip_audit(payload: str, manifest: str) -> tuple[list[Finding], int]:
             fixes = vulnerability.get("fix_versions")
             if isinstance(fixes, list) and fixes:
                 evidence += f"; corrigido em: {', '.join(map(str, fixes))}"
+            safe_name = _safe_component(name, "pkg")
+            safe_id = _safe_component(identifier, "vuln")
             findings.setdefault(
-                (name, identifier),
+                (safe_name, safe_id),
                 Finding(
-                    id=f"pip-audit:{manifest}:{name}:{identifier}",
+                    id=f"pip-audit:{manifest}:{safe_name}:{safe_id}",
                     analyzer=Analyzer.SECURITY,
-                    rule=identifier,
-                    title=_safe_text(f"Vulnerabilidade reportada em {name}"),
+                    rule=safe_id,
+                    title=_safe_text(f"Vulnerabilidade reportada em {safe_name}"),
                     file=manifest,
                     evidence=_safe_text(evidence),
                     # O pip-audit não informa severidade.
@@ -238,6 +337,7 @@ def parse_npm_audit(payload: str, manifest: str) -> list[Finding]:
     for package, entry in vulnerabilities.items():
         if not isinstance(entry, dict):
             continue
+        safe_package = _safe_component(package, "pkg")
         via = entry.get("via")
         for position, advisory in enumerate(via if isinstance(via, list) else []):
             if not isinstance(advisory, dict):
@@ -247,14 +347,14 @@ def parse_npm_audit(payload: str, manifest: str) -> list[Finding]:
             title = _safe_text(str(advisory.get("title") or "sem título"))
             affected = advisory.get("range") or entry.get("range") or "desconhecida"
             findings.setdefault(
-                (package, rule),
+                (safe_package, rule),
                 Finding(
-                    id=f"npm-audit:{manifest}:{package}:{rule}",
+                    id=f"npm-audit:{manifest}:{safe_package}:{rule}",
                     analyzer=Analyzer.SECURITY,
                     rule=rule,
-                    title=_safe_text(f"Vulnerabilidade em {package}: {title}"),
+                    title=_safe_text(f"Vulnerabilidade em {safe_package}: {title}"),
                     file=manifest,
-                    evidence=_safe_text(f"Pacote: {package}; faixa vulnerável: {affected}"),
+                    evidence=_safe_text(f"Pacote: {safe_package}; faixa vulnerável: {affected}"),
                     raw_severity=_NPM_SEVERITIES.get(severity, Severity.HIGH),
                 ),
             )
@@ -266,8 +366,12 @@ def _npm_rule(advisory: dict[str, object], position: int) -> str:
     if match:
         return match.group(0).upper()
     source = advisory.get("source")
-    if type(source) in (int, str) and _SAFE_SOURCE.fullmatch(str(source)):
+    if type(source) is int:
         return f"npm-{source}"
+    if isinstance(source, str) and source:
+        if _SAFE_SOURCE.fullmatch(source) and mask_text(source, 64) == source:
+            return f"npm-{source}"
+        return f"npm-advisory-{_digest(source)}"
     return f"npm-advisory-{position}"
 
 

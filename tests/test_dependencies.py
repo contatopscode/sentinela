@@ -1,11 +1,13 @@
+import codecs
 import json
 from collections.abc import Callable
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 from sentinela.analyzers import dependencies
-from sentinela.analyzers.commands import ToolUnavailableError
+from sentinela.analyzers.commands import ToolUnavailableError, find_executable, run_command
 from sentinela.analyzers.dependencies import (
     audit_dependencies,
     parse_npm_audit,
@@ -15,6 +17,7 @@ from sentinela.analyzers.security import SecurityAnalyzer
 from sentinela.collector import AnalysisContext, collect_context
 from sentinela.models import Severity
 from sentinela.orchestrator import review
+from sentinela.report import sarif
 
 Result = tuple[int, str, str]
 
@@ -41,6 +44,10 @@ def _write(root: Path, name: str, content: str = "") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
     return path
+
+
+def _hash(value: str) -> str:
+    return sha256(value.encode()).hexdigest()[:12]
 
 
 def _pyproject(*entries: str) -> str:
@@ -101,14 +108,13 @@ def test_exact_commands_run_outside_the_repository(tmp_path: Path) -> None:
         "isto não é toml [",
         "",
         "a = " + "[" * 5000 + "]" * 5000,
-        _pyproject("pyyaml") + "# " + "x" * 2000,
     ],
 )
 def test_pyproject_without_auditable_dependencies_is_silent(tmp_path: Path, content: str) -> None:
     _write(tmp_path, "pyproject.toml", content)
     runner = FakeRunner()
 
-    findings, warnings = _audit(tmp_path, runner, max_file_bytes=1000 if "# " in content else 10**6)
+    findings, warnings = _audit(tmp_path, runner)
 
     assert (runner.commands, findings, warnings) == ([], [], [])
 
@@ -247,6 +253,7 @@ def test_npm_findings_are_parsed() -> None:
                         _advisory(7, None),
                         _advisory(7, None),
                         {"source": "texto inválido!"},
+                        {"title": "sem source"},
                     ],
                 },
                 "transitivo": {"severity": "high", "via": ["lodash"]},
@@ -264,7 +271,8 @@ def test_npm_findings_are_parsed() -> None:
         "npm-5",
         "npm-6",
         "npm-7",
-        "npm-advisory-9",
+        "npm-advisory-" + _hash("texto inválido!"),
+        "npm-advisory-10",
     ]
     assert [finding.raw_severity for finding in findings] == [
         Severity.CRITICAL,
@@ -273,6 +281,7 @@ def test_npm_findings_are_parsed() -> None:
         Severity.LOW,
         Severity.INFO,
         Severity.HIGH,
+        Severity.LOW,
         Severity.LOW,
         Severity.LOW,
     ]
@@ -383,3 +392,207 @@ def test_missing_auditor_reaches_report_without_affecting_other_analyzers(
     assert "Ferramenta opcional ausente: pip-audit" in report.warnings
     assert [item.id for item in report.findings] == [item.id for item in offline.findings]
     assert report.findings
+
+
+_INCLUDE_WARNING = (
+    "Auditoria de dependências ignorou {}: há inclusão por -r/--requirement, "
+    "que o modo congelado não lê."
+)
+
+_INCLUDES = {
+    "curta": b"-r base.txt\n",
+    "longa": b"--requirement base.txt\n",
+    "com-igual": b"--requirement=base.txt\n",
+    "anexada": b"-rbase.txt\n",
+    "arquivo-ausente": b"-r missing.txt\n",
+    "recuada-com-comentario": b"pyyaml==5.3.1\n   -r base.txt  # base\n",
+    "continuacao": b"--require\\\nment base.txt\n",
+    "continuacao-antes-do-alvo": b"-r \\\nbase.txt\n",
+    "apos-comentario-com-barra": b"# nota \\\n-r base.txt\n",
+    "apos-outra-opcao": b"--pre -r base.txt\n",
+    "bom-utf8": codecs.BOM_UTF8 + b"-r base.txt\n",
+    "utf16": codecs.BOM_UTF16_LE + "-r base.txt\n".encode("utf-16-le"),
+    "coding": b"# -*- coding: utf-7 -*-\n+AC0-r base.txt\n",
+}
+
+
+@pytest.mark.parametrize(
+    "content",
+    [*_INCLUDES.values(), b"# \xff\n-r base.txt\n"],
+    ids=[*_INCLUDES, "byte-invalido"],
+)
+def test_requirements_with_include_is_not_audited(tmp_path: Path, content: bytes) -> None:
+    (tmp_path / "requirements.txt").write_bytes(content)
+    runner = FakeRunner()
+
+    findings, warnings = _audit(tmp_path, runner)
+
+    assert (runner.commands, findings) == ([], [])
+    assert warnings == [_INCLUDE_WARNING.format("requirements.txt")]
+
+
+def test_requirements_with_utf32_le_include_is_not_audited(tmp_path: Path) -> None:
+    content = codecs.BOM_UTF32_LE + "-r base.txt\n".encode("utf-32-le")
+    (tmp_path / "requirements.txt").write_bytes(content)
+    runner = FakeRunner()
+
+    findings, warnings = _audit(tmp_path, runner)
+
+    assert (runner.commands, findings) == ([], [])
+    assert warnings == [_INCLUDE_WARNING.format("requirements.txt")]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "pyyaml==5.3.1\n",
+        "--require-hashes\npyyaml==5.3.1 \\\n    --hash=sha256:" + "0" * 64 + "\n",
+        "-c base.txt\npyyaml==5.3.1\n",
+        "--constraint=base.txt\npyyaml==5.3.1\n",
+        "# -r base.txt\npyyaml==5.3.1  # --requirement base.txt\n",
+        "pyyaml==5.3.1 ; python_version >= '3'\n",
+        "# coding: inexistente\npyyaml==5.3.1\n",
+    ],
+)
+def test_requirements_without_include_is_audited(tmp_path: Path, content: str) -> None:
+    _write(tmp_path, "requirements.txt", content)
+    runner = FakeRunner()
+
+    _, warnings = _audit(tmp_path, runner)
+
+    assert [command[0] for command in runner.commands] == ["pip-audit"]
+    assert warnings == []
+
+
+def test_refused_requirements_does_not_stop_the_others(tmp_path: Path) -> None:
+    _write(tmp_path, "requirements.txt", "-r base.txt\n")
+    _write(tmp_path, "base.txt", "pyyaml==5.3.1\n")
+    _write(tmp_path, "api/requirements.txt", "pyyaml==5.3.1\n")
+    runner = FakeRunner()
+
+    _, warnings = _audit(tmp_path, runner)
+
+    assert len(runner.commands) == 1
+    assert warnings == [_INCLUDE_WARNING.format("requirements.txt")]
+
+
+@pytest.mark.parametrize("content", _INCLUDES.values(), ids=_INCLUDES)
+def test_real_parser_reads_include_but_does_not_load_it(tmp_path: Path, content: bytes) -> None:
+    parser = pytest.importorskip("pip_requirements_parser")
+    _write(tmp_path, "base.txt", "requests==2.0.0\n")
+    (tmp_path / "requirements.txt").write_bytes(content)
+
+    parsed = parser.RequirementsFile.from_file(str(tmp_path / "requirements.txt"))
+
+    assert any("requirements" in line.options for line in parsed.options)
+    assert "requests" not in [item.name for item in parsed.requirements]
+
+
+def test_include_is_refused_before_the_real_auditor_runs(tmp_path: Path) -> None:
+    pytest.importorskip("pip_audit")
+    assert find_executable("pip-audit") is not None
+    _write(tmp_path, "base.txt", "pyyaml==5.3.1\n")
+    _write(tmp_path, "requirements.txt", "-r base.txt\n")
+    commands: list[list[str]] = []
+
+    def runner(command: list[str], context: AnalysisContext) -> Result:
+        commands.append(command)
+        return run_command(command, context)
+
+    warnings: list[str] = []
+    context = collect_context(tmp_path, allow_network_audit=True)
+
+    findings = audit_dependencies(context, runner, warnings)
+
+    assert (commands, findings) == ([], [])
+    assert warnings == [_INCLUDE_WARNING.format("requirements.txt")]
+
+
+@pytest.mark.parametrize("name", ["requirements.txt", "pyproject.toml"])
+def test_unreadable_manifest_warns(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    target = _write(tmp_path, name, _pyproject("pyyaml")).resolve()
+    context = collect_context(tmp_path, allow_network_audit=True)
+    original = Path.open
+
+    def deny(self: Path, *args: object, **kwargs: object) -> object:
+        if self == target:
+            raise PermissionError("segredo")
+        return original(self, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(Path, "open", deny)
+    runner = FakeRunner()
+    warnings: list[str] = []
+
+    audit_dependencies(context, runner, warnings)
+
+    assert runner.commands == []
+    assert warnings == [
+        f"Auditoria de dependências falhou para {name} (pip-audit, PermissionError)."
+    ]
+
+
+@pytest.mark.parametrize("name", ["requirements.txt", "pyproject.toml"])
+def test_manifest_above_the_read_limit_warns(tmp_path: Path, name: str) -> None:
+    _write(tmp_path, name, _pyproject("pyyaml") + "# " + "x" * 2000)
+    runner = FakeRunner()
+
+    _, warnings = _audit(tmp_path, runner, max_file_bytes=1000)
+
+    assert runner.commands == []
+    assert warnings == [
+        f"Auditoria de dependências falhou para {name} (pip-audit, arquivo acima do limite)."
+    ]
+
+
+_GITHUB_LIKE = "ghp_" + "A" * 36
+_ASSIGNMENT = 'token = "valor_secreto_1234"'
+
+
+@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT])
+def test_pip_audit_identifiers_are_sanitized(secret: str) -> None:
+    other = secret.replace("A", "B").replace("1234", "5678")
+    payload = json.dumps(
+        {
+            "dependencies": [
+                {
+                    "name": name,
+                    "version": secret,
+                    "vulns": [{"id": name, "fix_versions": [secret]}],
+                }
+                for name in (secret, secret, other)
+            ]
+        }
+    )
+
+    findings, _ = parse_pip_audit(payload, "requirements.txt")
+
+    assert [finding.rule for finding in findings] == [
+        f"vuln-{_hash(secret)}",
+        f"vuln-{_hash(other)}",
+    ]
+    assert findings[0].id == (
+        f"pip-audit:requirements.txt:pkg-{_hash(secret)}:vuln-{_hash(secret)}"
+    )
+    for finding in findings:
+        serialized = finding.model_dump_json()
+        assert "A" * 36 not in serialized
+        assert "valor_secreto_1234" not in serialized
+
+
+@pytest.mark.parametrize("secret", [_GITHUB_LIKE, _ASSIGNMENT])
+def test_npm_audit_identifiers_are_sanitized(tmp_path: Path, secret: str) -> None:
+    advisory = {"source": secret, "title": secret, "range": secret, "url": ""}
+    payload = json.dumps({"vulnerabilities": {secret: {"via": [advisory, advisory]}}})
+    _write(tmp_path, "package-lock.json", "{}")
+
+    (finding,) = parse_npm_audit(payload, "package-lock.json")
+    empty = review(collect_context(tmp_path, enabled_analyzers=("security",)))
+    report = empty.model_copy(update={"findings": (finding,)})
+
+    assert finding.rule == f"npm-advisory-{_hash(secret)}"
+    assert finding.id == f"npm-audit:package-lock.json:pkg-{_hash(secret)}:{finding.rule}"
+    for serialized in (finding.model_dump_json(), report.model_dump_json(), sarif.render(report)):
+        assert "A" * 36 not in serialized
+        assert "valor_secreto_1234" not in serialized

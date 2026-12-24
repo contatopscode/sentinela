@@ -9,6 +9,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 ### Adicionado
 
 - Auditoria de dependências para Python (`requirements*.txt` em modo congelado, sem executar pip, e `pyproject.toml` com `[project].dependencies`) e Node (`package-lock.json`, com `npm audit`), ativada por `--network-audit` (`--network-pip-audit` continua aceito). Os achados apontam para o manifesto, e falha, timeout ou ferramenta ausente viram aviso.
+- Na auditoria de dependências, `requirements*.txt` com inclusão `-r`/`--requirement` é recusado com aviso (o modo congelado não a lê), manifesto Python ilegível ou acima do limite de leitura gera aviso, os auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, e nomes e identificadores vindos deles são substituídos por hash quando parecem segredo ou fogem do formato esperado.
 - Opção `--exclude` (repetível) e variável `SENTINELA_EXCLUDE` (lista separada por vírgulas) para ignorar diretórios.
 - Novas exclusões padrão: `node_modules`, `.tox`, `.nox`, `.eggs`, caches de ferramentas e `.claude/worktrees`.
 - Eval ampliado de 12 para 22 casos (segredos, SQL, YAML, TLS, controles negativos e regressão de exclusões), com métricas por regra.

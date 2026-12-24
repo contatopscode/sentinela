@@ -53,17 +53,17 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" sentinela
 
 Running tests executes code from the reviewed repository. Use isolation, such as a container, when reviewing untrusted code. Sentinela does not modify that repository. Dependency auditing is optional, accesses the network, and only runs with `--network-audit`. Test code may perform its own operations; run it in an isolated environment.
 
-External tools receive a minimal environment (`PATH`, `HOME`, locale and temp directories): keys such as `OPENAI_API_KEY` or `GITHUB_TOKEN` are not passed to the reviewed code through environment variables. If the target's tests need a variable, allow it by name in `SENTINELA_PASSTHROUGH_ENV` (comma-separated). Proxy and certificate settings are passed to `pip-audit` and `npm` only.
+External tools receive a minimal environment (`PATH`, `HOME`, locale and temp directories): keys such as `OPENAI_API_KEY` or `GITHUB_TOKEN` are not passed to the reviewed code through environment variables. If the target's tests need a variable, allow it by name in `SENTINELA_PASSTHROUGH_ENV` (comma-separated). Proxy and certificate settings are passed to `pip-audit` and `npm` only, and these auditors never receive `PYTHONPATH` or `PYTHONHOME`, not even through `SENTINELA_PASSTHROUGH_ENV`.
 
 ### Dependency audit
 
 `--network-audit` (the old name `--network-pip-audit` is still accepted) audits the manifests found in the repository:
 
-- `requirements*.txt`, with `pip-audit` in frozen mode (`--no-deps --disable-pip`): no pip and no repository code is run. Only `==` pins; editable and URL dependencies are skipped with a warning, and an unpinned dependency makes the whole file fail with a warning.
+- `requirements*.txt`, with `pip-audit` in frozen mode (`--no-deps --disable-pip`): no pip and no repository code is run. Only `==` pins; editable and URL dependencies are skipped with a warning, and an unpinned dependency makes the whole file fail with a warning. A file with a `-r`/`--requirement` include is not audited (warning), because frozen mode does not resolve includes.
 - `pyproject.toml` with `[project].dependencies`: `pip-audit` resolves the declared dependencies with pip in a temporary venv, without installing the reviewed project. Resolution may build third-party packages shipped only as source, which runs their code. A file with a URL, path or pip option dependency is not audited.
 - `package-lock.json`, with `npm audit` for each one. `npm` reads the `.npmrc` of the audited directory (registry, proxy, `strict-ssl`): for untrusted repositories, use an environment without npm credentials.
 
-A missing tool, failure, timeout or invalid response becomes a report warning and does not interrupt the review. Each finding points to its manifest.
+A missing tool, failure, timeout, invalid response, or a Python manifest that cannot be read or exceeds the read limit becomes a report warning and does not interrupt the review. Each finding points to its manifest.
 
 In Markdown, likely false positives are grouped by rule; use `--show-false-positives` to list them. JSON and SARIF always include every finding.
 

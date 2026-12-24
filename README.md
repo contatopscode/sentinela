@@ -53,17 +53,17 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" sentinela
 
 Executar os testes significa executar código do repositório analisado. Use isolamento, como um container, ao revisar código não confiável. O Sentinela não altera esse repositório. A auditoria de dependências é opcional, acessa a rede e só roda com `--network-audit`. Código de teste pode realizar operações próprias; rode-o em ambiente isolado.
 
-Ferramentas externas recebem um ambiente mínimo (`PATH`, `HOME`, locale e diretórios temporários): chaves como `OPENAI_API_KEY` ou `GITHUB_TOKEN` não são repassadas por variável de ambiente ao código analisado. Se os testes do alvo precisarem de alguma variável, autorize-a por nome em `SENTINELA_PASSTHROUGH_ENV` (lista separada por vírgulas). Proxy e certificados só são repassados ao `pip-audit` e ao `npm`.
+Ferramentas externas recebem um ambiente mínimo (`PATH`, `HOME`, locale e diretórios temporários): chaves como `OPENAI_API_KEY` ou `GITHUB_TOKEN` não são repassadas por variável de ambiente ao código analisado. Se os testes do alvo precisarem de alguma variável, autorize-a por nome em `SENTINELA_PASSTHROUGH_ENV` (lista separada por vírgulas). Proxy e certificados só são repassados ao `pip-audit` e ao `npm`, e esses auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, nem por `SENTINELA_PASSTHROUGH_ENV`.
 
 ### Auditoria de dependências
 
 `--network-audit` (o nome antigo `--network-pip-audit` continua aceito) audita os manifestos encontrados no repositório:
 
-- `requirements*.txt`, com `pip-audit` em modo congelado (`--no-deps --disable-pip`): sem pip e sem executar código do repositório. Só versões fixadas com `==`; dependência editável ou por URL é ignorada com aviso, e uma dependência sem versão fixada faz o arquivo inteiro falhar com aviso.
+- `requirements*.txt`, com `pip-audit` em modo congelado (`--no-deps --disable-pip`): sem pip e sem executar código do repositório. Só versões fixadas com `==`; dependência editável ou por URL é ignorada com aviso, e uma dependência sem versão fixada faz o arquivo inteiro falhar com aviso. Arquivo com inclusão por `-r`/`--requirement` não é auditado (aviso), porque o modo congelado não resolve inclusões.
 - `pyproject.toml` com `[project].dependencies`: o `pip-audit` resolve as dependências declaradas com pip em um venv temporário, sem instalar o projeto analisado. A resolução pode construir pacotes de terceiros distribuídos só como código-fonte, o que executa o código deles. Arquivo com dependência por URL, caminho ou opção do pip não é auditado.
 - `package-lock.json`, com `npm audit` para cada um. O `npm` lê o `.npmrc` do diretório auditado (registry, proxy, `strict-ssl`): em repositório não confiável, use um ambiente sem credenciais do npm.
 
-Ferramenta ausente, falha, timeout ou resposta inválida viram avisos no relatório e não interrompem a revisão. Cada achado aponta para o manifesto de origem.
+Ferramenta ausente, falha, timeout, resposta inválida e manifesto Python ilegível ou acima do limite de leitura viram avisos no relatório e não interrompem a revisão. Cada achado aponta para o manifesto de origem.
 
 No Markdown, prováveis falsos positivos aparecem agrupados por regra; use `--show-false-positives` para listá-los. JSON e SARIF sempre trazem todos os achados.
 
