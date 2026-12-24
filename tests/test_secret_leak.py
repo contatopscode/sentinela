@@ -58,9 +58,8 @@ def test_titulo_do_bandit_nao_carrega_o_valor(tmp_path: Path) -> None:
         ],
     }
 
-    (finding,) = SecurityAnalyzer(runner=_runner_com_bandit(payload)).run(
-        _contexto(tmp_path, source)
-    )
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(payload)).run(_contexto(tmp_path, source))
+    finding = next(item for item in findings if item.rule == "B105")
 
     assert finding.rule == "B105"
     assert SEGREDO not in finding.title

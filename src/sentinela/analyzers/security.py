@@ -23,6 +23,75 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+# Formas que a atribuição entre aspas acima não cobre: `.env`, YAML e INI com
+# `CHAVE=valor` ou `chave: valor` sem aspas, e SQL com `PASSWORD 'valor'`. A
+# palavra-chave pode estar no fim de um identificador (`DB_PASSWORD`), daí não usar
+# \b dos dois lados. O valor precisa parecer literal: referências (`${VAR}`,
+# `os.environ`) já caem fora da classe de caracteres, e prosa ou nome de variável
+# não têm número, o que evita transformar configuração legítima em achado.
+_LITERAL_KEYWORDS = (
+    r"api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key"
+    r"|secret|password|passwd|pwd|token|senha|credencial"
+)
+_LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "credential-literal",
+        re.compile(
+            r"(?i)(?<![A-Za-z0-9])(?:" + _LITERAL_KEYWORDS + r")(?![A-Za-z0-9])"
+            r"\s*[:=]\s*['\"]?([A-Za-z0-9+/=-]{12,})['\"]?"
+        ),
+    ),
+    # SQL usa aspas simples e espaço: `PASSWORD 'valor'`. Só as palavras que
+    # aparecem em DDL, para que prosa do tipo "token 'reply-to-inbound'" não entre.
+    (
+        "sql-credential",
+        re.compile(
+            r"(?i)(?<![A-Za-z0-9])(?:password|passwd|pwd)(?![A-Za-z0-9])"
+            r"\s+'([^'\n]{12,})'"
+        ),
+    ),
+)
+
+_PLACEHOLDER_HINTS = (
+    "example",
+    "exemplo",
+    "fake",
+    "dummy",
+    "changeme",
+    "change-me",
+    "change_me",
+    "placeholder",
+    "replace",
+    "your-",
+    "your_",
+    "sua-",
+    "seu-",
+    "todo",
+)
+
+
+def _literal_secret_value(value: str) -> bool:
+    """Valor literal de verdade tem número: é o que separa segredo de prosa e de
+    placeholder (`dev-owner-password`, `changeme`, `your-token-here`).
+    """
+    lowered = value.lower()
+    if any(hint in lowered for hint in _PLACEHOLDER_HINTS):
+        return False
+    return re.search(r"[0-9]", value) is not None
+
+
+def _match_secret(line: str) -> tuple[str, re.Pattern[str]] | None:
+    """Primeira regra que casa com a linha; padrões literais exigem valor plausível."""
+    for rule, pattern in _SECRET_PATTERNS:
+        if pattern.search(line):
+            return rule, pattern
+    for rule, pattern in _LITERAL_PATTERNS:
+        match = pattern.search(line)
+        if match and _literal_secret_value(match.group(1)):
+            return rule, pattern
+    return None
+
+
 SECRET_MARKER = "[SEGREDO:mascarado]"
 
 # Mensagem de ferramenta externa é texto livre, e aqui mascarar demais é melhor do
@@ -106,26 +175,26 @@ class SecurityAnalyzer:
             except OSError:
                 continue
             for number, line in enumerate(lines, start=1):
-                for rule, pattern in _SECRET_PATTERNS:
-                    match = pattern.search(line)
-                    if match:
-                        # O padrão que disparou é trocado pelo marcador; o resto da linha
-                        # passa por mask_text, que cobre credenciais que moram no mesmo
-                        # trecho e não casam com o padrão que disparou.
-                        masked = mask_text(pattern.sub("[SEGREDO:mascarado]", line))
-                        findings.append(
-                            Finding(
-                                id=f"{rule}:{path.relative_to(context.root).as_posix()}:{number}",
-                                analyzer=Analyzer.SECURITY,
-                                rule=rule,
-                                title="Possível segredo embutido no código",
-                                file=path.relative_to(context.root).as_posix(),
-                                line=number,
-                                evidence=masked[:500],
-                                raw_severity=Severity.HIGH,
-                            )
-                        )
-                        break
+                matched = _match_secret(line)
+                if matched is None:
+                    continue
+                rule, pattern = matched
+                # O padrão que disparou é trocado pelo marcador; o resto da linha
+                # passa por mask_text, que cobre credenciais que moram no mesmo
+                # trecho e não casam com o padrão que disparou.
+                masked = mask_text(pattern.sub(SECRET_MARKER, line))
+                findings.append(
+                    Finding(
+                        id=f"{rule}:{path.relative_to(context.root).as_posix()}:{number}",
+                        analyzer=Analyzer.SECURITY,
+                        rule=rule,
+                        title="Possível segredo embutido no código",
+                        file=path.relative_to(context.root).as_posix(),
+                        line=number,
+                        evidence=masked[:500],
+                        raw_severity=Severity.HIGH,
+                    )
+                )
         return findings
 
     def _bandit(self, context: AnalysisContext) -> list[Finding]:
