@@ -115,7 +115,9 @@ Sentinela aggregates results from tools that emit SARIF 2.1.0 instead of reimple
 - `--tool NAME` (repeatable) or `SENTINELA_TOOLS`, running a tool from the registry: `semgrep` and `trivy`. This is opt-in because those tools download rules or databases from the network and must be installed.
 - `--sarif-input FILE` (repeatable) or `SENTINELA_SARIF_INPUT`, aggregating an already generated SARIF file from any other tool.
 
-Each result becomes a finding with tool, rule, file, line and severity; accepted suppressions are dropped. When the rule declares no analyzer, tags define the area (security, performance or quality). The message goes through masking before becoming a title and the evidence stays empty. A missing tool or an unreadable SARIF becomes a warning without failing the rest of the review.
+Each result becomes a finding with tool, rule, file, line and severity; accepted suppressions are dropped. When the rule declares no analyzer, tags define the area (security, performance or quality). The message goes through masking before becoming a title and the evidence stays empty; masking recognizes composite identifiers (`DB_PASSWORD`, `AWS_SECRET_ACCESS_KEY`) and unquoted values, preferring to over-mask rather than leak. Relative URIs are normalized, and one pointing outside the root keeps only the file name. A missing tool, an unreadable SARIF or an exit code other than 0 becomes a warning without failing the rest of the review; on a failure code the tool output is discarded.
+
+Exclusions (`--exclude` and `SENTINELA_EXCLUDE`) are passed to the `--tool` tools (`--exclude` for Semgrep; `--skip-dirs` and `--skip-files` for Trivy) and also filter their findings. Entries containing `*`, `?`, `[`, `{`, `\`, a comma or a leading `!` are not passed, only filtered. `--sarif-input` files are aggregated as generated.
 
 Text files larger than `SENTINELA_MAX_FILE_BYTES` (default 1 MiB) and binary files are skipped by the secret scan.
 

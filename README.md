@@ -115,7 +115,9 @@ O Sentinela agrega resultados de ferramentas que emitem SARIF 2.1.0 em vez de re
 - `--tool NOME` (repetível) ou `SENTINELA_TOOLS`, executando uma ferramenta do registro: `semgrep` e `trivy`. É opt-in porque essas ferramentas baixam regras ou bases da rede e precisam estar instaladas.
 - `--sarif-input ARQUIVO` (repetível) ou `SENTINELA_SARIF_INPUT`, agregando um SARIF já gerado por qualquer outra ferramenta.
 
-Cada resultado vira um achado com ferramenta, regra, arquivo, linha e severidade; supressões aceitas são descartadas. Quando a regra não declara analisador, as tags definem a área (segurança, performance ou qualidade). A mensagem passa pelo mascaramento antes de virar título e a evidência fica vazia. Ferramenta ausente ou SARIF ilegível viram aviso, sem derrubar o restante da revisão.
+Cada resultado vira um achado com ferramenta, regra, arquivo, linha e severidade; supressões aceitas são descartadas. Quando a regra não declara analisador, as tags definem a área (segurança, performance ou qualidade). A mensagem passa pelo mascaramento antes de virar título e a evidência fica vazia; a máscara reconhece identificadores compostos (`DB_PASSWORD`, `AWS_SECRET_ACCESS_KEY`) e valores sem aspas, preferindo mascarar demais a vazar. URIs relativas são normalizadas, e a que aponta para fora da raiz fica só com o nome do arquivo. Ferramenta ausente, SARIF ilegível ou código de saída diferente de 0 viram aviso, sem derrubar o restante da revisão; com código de falha, a saída da ferramenta é descartada.
+
+As exclusões (`--exclude` e `SENTINELA_EXCLUDE`) são repassadas às ferramentas de `--tool` (`--exclude` no Semgrep; `--skip-dirs` e `--skip-files` no Trivy) e também filtram os achados delas. Entradas com `*`, `?`, `[`, `{`, `\`, vírgula ou `!` inicial não são repassadas, só filtradas. Os arquivos de `--sarif-input` entram como foram gerados.
 
 Arquivos de texto acima de `SENTINELA_MAX_FILE_BYTES` (padrão 1 MiB) e arquivos binários ficam fora da varredura de segredos.
 
