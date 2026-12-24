@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -12,6 +13,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
+from xml.parsers import expat
 
 from sentinela.analyzers.base import CommandRunner
 from sentinela.analyzers.commands import ToolUnavailableError, run_command
@@ -37,6 +39,10 @@ _CMD_METACHARACTERS = frozenset('&|<>^%!"')
 # O XML é lido com limite de tamanho e sem DTD, para não confiar no conteúdo.
 _MAX_JUNIT_BYTES = 8 * 1024 * 1024
 _MAX_JUNIT_CASES = 10_000
+
+
+class _DtdRejected(Exception):
+    """O XML do pytest nunca deveria trazer DTD ou declaração de entidade."""
 
 
 class _RetryInterrupted(Exception):
@@ -305,8 +311,7 @@ def _junit_durations(junit: Path, context: AnalysisContext) -> tuple[tuple[str, 
         raw = junit.read_bytes()
     except OSError:
         return ()
-    # O pytest não gera DTD: recusar evita expansão de entidades.
-    if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+    if not _has_no_dtd(raw):
         return ()
     try:
         tree = ET.fromstring(raw)
@@ -336,34 +341,51 @@ def _case_seconds(value: str | None) -> float | None:
     return seconds
 
 
+def _has_no_dtd(raw: bytes) -> bool:
+    """Valida o XML com o expat, que reconhece qualquer codificação, recusando DTD."""
+    parser = expat.ParserCreate()
+
+    def reject(*_args: object) -> None:
+        raise _DtdRejected
+
+    parser.StartDoctypeDeclHandler = reject
+    parser.EntityDeclHandler = reject
+    try:
+        parser.Parse(raw, True)
+    except (_DtdRejected, expat.ExpatError):
+        return False
+    return True
+
+
 def _case_node(classname: str | None, name: str | None, context: AnalysisContext) -> str | None:
+    """Devolve um nó opaco vinculado a um arquivo coletado.
+
+    O pytest grava no JUnit apenas o classname e o nome do teste, que podem
+    carregar IDs de parametrização ou ser controlados por um plugin do projeto.
+    Para não transportar conteúdo arbitrário ao relatório, só o arquivo coletado
+    aparece; o resto do identificador vira um hash curto.
+    """
     if not classname or not name:
         return None
     parts = classname.split(".")
     if not all(parts):
         return None
-    origin = _module_origin(parts, context)
-    if origin is None:
-        return "::".join(["/".join(parts) + ".py", name])
-    size, relative = origin
-    return "::".join([relative, *parts[size:], name])
+    relative = _collected_module(parts, context)
+    if relative is None:
+        return None
+    identity = f"{relative}\0{classname}\0{name}".encode()
+    digest = hashlib.sha256(identity).hexdigest()[:12]
+    return f"{relative}::#{digest}"
 
 
-def _module_origin(parts: list[str], context: AnalysisContext) -> tuple[int, str] | None:
-    """Descobre o arquivo do módulo a partir do classname do JUnit.
+def _collected_module(parts: list[str], context: AnalysisContext) -> str | None:
+    """Liga o classname do JUnit a um arquivo Python já coletado.
 
     O pytest não grava o caminho no XML: o classname é o módulo pontuado, com
-    o nome da classe quando houver. Tenta o caminho direto na raiz e, se o
-    módulo não estiver lá (testes em subpasta sem __init__.py), procura entre
-    os arquivos Python coletados pelo sufixo do caminho.
+    o nome da classe quando houver. O prefixo mais longo que casa com o sufixo
+    de um arquivo coletado é o módulo; testes em subpasta sem __init__.py
+    aparecem só pelo nome do módulo e também são encontrados pelo sufixo.
     """
-    for size in range(len(parts), 0, -1):
-        relative = "/".join(parts[:size]) + ".py"
-        try:
-            if (context.root / relative).is_file():
-                return size, relative
-        except OSError:
-            break
     known: list[str] = []
     for path in context.python_files:
         try:
@@ -378,5 +400,5 @@ def _module_origin(parts: list[str], context: AnalysisContext) -> tuple[int, str
             if candidate == suffix or candidate.endswith("/" + suffix)
         ]
         if matches:
-            return size, min(matches, key=lambda candidate: (len(candidate), candidate))
+            return min(matches, key=lambda candidate: (len(candidate), candidate))
     return None

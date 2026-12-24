@@ -463,6 +463,7 @@ def _write_junit(command: list[str], content: str) -> None:
         '<testsuite><testcase classname="tests.test_slow" name="test_slow" time="muito" /></testsuite>',
         '<testsuite><testcase classname="tests.test_slow" time="1.0" /></testsuite>',
         '<testsuite><testcase name="test_slow" time="1.0" /></testsuite>',
+        '<testsuite><testcase classname="outro.modulo" name="test_slow" time="1.0" /></testsuite>',
     ],
 )
 def test_invalid_junit_entries_are_ignored(tmp_path: Path, content: str) -> None:
@@ -470,6 +471,25 @@ def test_invalid_junit_entries_are_ignored(tmp_path: Path, content: str) -> None
 
     def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
         _write_junit(command, content)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert durations == ()
+
+
+def test_utf16_junit_with_dtd_is_rejected(tmp_path: Path) -> None:
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+    xml = (
+        '<?xml version="1.0" encoding="utf-16"?>'
+        '<!DOCTYPE test [<!ENTITY x "segredo-exemplo-123">]>'
+        '<testsuite><testcase classname="tests.test_slow" '
+        'name="&x;" time="1.0" /></testsuite>'
+    ).encode("utf-16")
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        index = command.index("--junitxml")
+        Path(command[index + 1]).write_bytes(xml)
         return 0, "", ""
 
     _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
@@ -496,10 +516,12 @@ def test_durations_come_from_the_junit_report(tmp_path: Path) -> None:
     findings, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
 
     assert findings == []
-    assert durations == (
-        ("tests/test_slow.py::test_slow", 1.5),
-        ("tests/test_group.py::TestGroup::test_m", 0.25),
-    )
+    assert [node.split("::", 1)[0] for node, _ in durations] == [
+        "tests/test_slow.py",
+        "tests/test_group.py",
+    ]
+    assert [seconds for _, seconds in durations] == [1.5, 0.25]
+    assert all(node.split("::", 1)[1].startswith("#") for node, _ in durations)
 
 
 def test_raw_test_output_never_reaches_the_reports(
@@ -521,15 +543,51 @@ def test_raw_test_output_never_reaches_the_reports(
 
     report = review(context)
 
-    assert [finding.id for finding in report.findings] == [
-        "slow-test:tests/test_slow.py::test_slow"
-    ]
+    (finding,) = report.findings
+    assert finding.rule == "slow-test"
+    assert finding.file == "tests/test_slow.py"
+    assert finding.id.startswith("slow-test:tests/test_slow.py::#")
     rendered_reports = (
         json_out.render(report),
         sarif.render(report),
         markdown.render(report, show_false_positives=True),
     )
     for rendered in rendered_reports:
+        assert marker not in rendered
+        assert "tests/test_slow.py" in rendered
+
+
+def test_ids_controlled_by_tests_do_not_reach_the_findings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = "segredo-exemplo-123"
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+    xml = (
+        "<testsuite>"
+        f'<testcase classname="tests.test_slow" name="test_slow[{marker}]" time="2.00" />'
+        f'<testcase classname="tests.test_slow.{marker}" name="test_outro" time="2.00" />'
+        "</testsuite>"
+    )
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, xml)
+        return 0, "", ""
+
+    monkeypatch.setattr("sentinela.orchestrator.QAAnalyzer", partial(QAAnalyzer, runner))
+    context = collect_context(tmp_path, run_tests=True, enabled_analyzers=("qa", "performance"))
+
+    report = review(context)
+
+    assert len(report.findings) == 2
+    for finding in report.findings:
+        assert finding.rule == "slow-test"
+        assert finding.file == "tests/test_slow.py"
+        assert finding.id.startswith("slow-test:tests/test_slow.py::#")
+    for rendered in (
+        json_out.render(report),
+        sarif.render(report),
+        markdown.render(report, show_false_positives=True),
+    ):
         assert marker not in rendered
         assert "tests/test_slow.py" in rendered
 

@@ -40,7 +40,9 @@ def test_qa_collects_test_durations_in_one_execution(tmp_path: Path) -> None:
     findings, durations = QAAnalyzer(runner=runner).run_with_durations(context)
 
     assert findings == []
-    assert durations == (("tests/test_slow.py::test_slow", 1.5),)
+    (node, seconds) = durations[0]
+    assert node.startswith("tests/test_slow.py::#")
+    assert seconds == 1.5
     assert calls == 1
 
 
