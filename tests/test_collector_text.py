@@ -4,8 +4,15 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from sentinela.analyzers.security import SecurityAnalyzer
-from sentinela.collector import collect_context, detect_languages, is_text_file
+from sentinela.collector import (
+    AnalysisContext,
+    collect_context,
+    detect_languages,
+    is_text_file,
+)
 
 
 def _write(root: Path, relative: str, content: str = "conteudo\n") -> Path:
@@ -70,3 +77,28 @@ def test_secret_scan_reaches_files_outside_python_and_javascript(tmp_path: Path)
 
     assert [finding.file for finding in findings] == ["db/002.sql"]
     assert "senha-de-producao-123" not in findings[0].evidence
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "max_bytes"),
+    [
+        ("large.py", b"password = 'valor-ficticio-123'\n", 1),
+        ("blob.py", b"\x00password = 'valor-ficticio-123'\n", 1_000_000),
+    ],
+)
+def test_repository_without_eligible_text_is_not_scanned(
+    tmp_path: Path, name: str, content: bytes, max_bytes: int
+) -> None:
+    (tmp_path / name).write_bytes(content)
+    context = collect_context(tmp_path, max_file_bytes=max_bytes)
+
+    assert context.text_files == ()
+    assert SecurityAnalyzer()._scan_secrets(context) == []
+
+
+def test_hand_built_context_still_scans_python_files(tmp_path: Path) -> None:
+    source = tmp_path / "app.py"
+    source.write_text("password = 'valor-ficticio-123'\n", encoding="utf-8")
+    context = AnalysisContext(root=tmp_path, python_files=(source,))
+
+    assert [item.file for item in SecurityAnalyzer()._scan_secrets(context)] == ["app.py"]

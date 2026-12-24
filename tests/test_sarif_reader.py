@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -181,3 +182,72 @@ def test_invalid_documents_are_rejected(tmp_path: Path) -> None:
         parse("nao é json", root=tmp_path)
     with pytest.raises(SarifError):
         parse(json.dumps({"version": "2.1.0"}), root=tmp_path)
+
+
+def _at(uri: str) -> list[dict[str, object]]:
+    return [{"physicalLocation": {"artifactLocation": {"uri": uri}}}]
+
+
+@pytest.mark.parametrize(
+    ("uri", "expected"),
+    [
+        ("../fora/file.py", "file.py"),
+        ("src/../../fora/file.py", "file.py"),
+        ("%2E%2E/fora/file.py", "file.py"),
+        ("../..", "<Semgrep>"),
+        ("src/../src/app.ts", "src/app.ts"),
+        ("./src/meu%20app.ts", "src/meu app.ts"),
+    ],
+)
+def test_relative_uris_are_normalized_and_contained(
+    tmp_path: Path, uri: str, expected: str
+) -> None:
+    (finding,) = parse(_document([_result(locations=_at(uri))]), root=tmp_path)
+
+    assert finding.file == expected
+
+
+@pytest.mark.parametrize("score", ["NaN", "inf", "-inf", "11", "-1"])
+def test_invalid_security_severity_falls_back_to_level(tmp_path: Path, score: str) -> None:
+    (finding,) = parse(
+        _document([_result(level="error", properties={"security-severity": score})]),
+        root=tmp_path,
+    )
+
+    assert finding.raw_severity is Severity.HIGH
+
+
+@pytest.mark.parametrize(
+    ("message", "secret"),
+    [
+        ("DB_PASSWORD=abcdefgh1234", "abcdefgh1234"),
+        (
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCYz8Kq2Lm",
+            "wJalrXUtnFEMIK7MDENGbPxRfiCYz8Kq2Lm",
+        ),
+        ("secret_key = fict1cio", "fict1cio"),
+        ("DB_PASSWORD=abc,def;ghi", "def;ghi"),
+        ("DB_PASSWORD='frase ficticia longa'", "ficticia"),
+        ('{"client_secret": "valorficticio"}', "valorficticio"),
+        ("senha=zq7", "zq7"),
+        ("DB_PASSWORD: ab12", "ab12"),
+        ("DB_PASSWORD: qwzxkj", "qwzxkj"),
+        ('environ["API_TOKEN"] = valorficticio', "valorficticio"),
+    ],
+)
+def test_composite_identifiers_and_unquoted_values_are_masked(
+    tmp_path: Path, message: str, secret: str
+) -> None:
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert secret not in finding.title
+    assert "[SEGREDO" in finding.title
+
+
+@pytest.mark.parametrize("unit", ["token", "password.", "secret    "])
+def test_long_messages_do_not_stall_the_masking(tmp_path: Path, unit: str) -> None:
+    """A mensagem vem de fora; um padrão quadrático levaria minutos aqui."""
+    started = time.perf_counter()
+    parse(_document([_result(message={"text": unit * 20_000})]), root=tmp_path)
+
+    assert time.perf_counter() - started < 15

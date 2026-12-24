@@ -9,6 +9,7 @@ fica vazia, como já acontece com o Bandit.
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -36,6 +37,9 @@ def _security_severity(value: object) -> Severity | None:
         score = float(str(value))
     except (TypeError, ValueError):
         return None
+    # NaN, infinito e valores fora da escala de 0 a 10 deixam a decisão para o level.
+    if not math.isfinite(score) or not 0.0 <= score <= 10.0:
+        return None
     if score >= 9.0:
         return Severity.CRITICAL
     if score >= 7.0:
@@ -57,8 +61,7 @@ def _relative_path(uri: str, root: Path) -> str:
     """Converte a URI do artefato em caminho relativo à raiz analisada."""
     if not uri:
         return ""
-    from_url = uri.startswith("file://")
-    if from_url:
+    if uri.startswith("file://"):
         parsed = urlparse(uri)
         raw = unquote(parsed.path)
         # Windows: file:///C:/x chega como /C:/x.
@@ -67,14 +70,12 @@ def _relative_path(uri: str, root: Path) -> str:
         candidate = Path(raw)
     else:
         candidate = Path(unquote(uri))
-    # file:// é absoluta por definição: no Windows um caminho POSIX sem unidade
-    # (/opt/x) não passa em is_absolute() e precisa seguir para o cálculo abaixo.
-    if not from_url and not candidate.is_absolute():
-        return candidate.as_posix()
     try:
-        return candidate.resolve().relative_to(root).as_posix()
+        # Relativa parte da raiz; absoluta ignora a raiz no join. As duas passam
+        # pela mesma contenção, que também desfaz os "..".
+        return (root / candidate).resolve().relative_to(root.resolve()).as_posix()
     except (ValueError, OSError):
-        return candidate.name
+        return "" if candidate.name == ".." else candidate.name
 
 
 def _first_location(result: dict[str, Any], root: Path) -> tuple[str, int | None]:

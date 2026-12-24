@@ -4,6 +4,8 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from sentinela.classify.cache import CachingClassifier
 from sentinela.classify.openai_classifier import DecisionBatch, OpenAIClassifier
 from sentinela.classify.router import BudgetedClassifier
@@ -12,6 +14,8 @@ from sentinela.guardrails import cap_findings
 from sentinela.masking import mask_finding, mask_text
 from sentinela.models import Analyzer, Decision, Finding, Report, Severity
 from sentinela.orchestrator import review
+from sentinela.report.json_out import render as render_json
+from sentinela.report.markdown import render as render_markdown
 from sentinela.report.sarif import render as render_sarif
 
 
@@ -397,3 +401,44 @@ def test_analysis_context_uses_python_only_defaults(tmp_path: Path) -> None:
 
     assert context.max_findings == 200
     assert context.max_evidence_chars == 1000
+
+
+@pytest.mark.parametrize(
+    ("assignment", "secret"),
+    [
+        ("DB_PASSWORD=abcdefgh1234", "abcdefgh1234"),
+        (
+            "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIK7MDENGbPxRfiCYz8Kq2Lm",
+            "wJalrXUtnFEMIK7MDENGbPxRfiCYz8Kq2Lm",
+        ),
+    ],
+)
+def test_external_secret_never_reaches_reports_or_provider(
+    tmp_path: Path, assignment: str, secret: str
+) -> None:
+    source = tmp_path / "externo.sarif"
+    source.write_text(
+        json.dumps(
+            {
+                "version": "2.1.0",
+                "runs": [{"results": [{"ruleId": "r", "message": {"text": assignment}}]}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    responses = FakeResponses([SimpleNamespace(output_parsed=None, usage=None)] * 3)
+    classifier = OpenAIClassifier(
+        model="configured-model", client=SimpleNamespace(responses=responses)
+    )
+    context = AnalysisContext(
+        root=tmp_path, python_files=(), enabled_analyzers=(), sarif_inputs=(str(source),)
+    )
+
+    report = review(context, classifier)
+
+    (finding,) = report.findings
+    assert "[SEGREDO" in finding.title
+    assert responses.calls
+    assert secret not in str([call["input"] for call in responses.calls])
+    for render in (render_markdown, render_json, render_sarif):
+        assert secret not in render(report)

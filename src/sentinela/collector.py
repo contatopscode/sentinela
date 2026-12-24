@@ -144,7 +144,7 @@ class AnalysisContext:
     root: Path
     python_files: tuple[Path, ...]
     script_files: tuple[Path, ...] = ()
-    text_files: tuple[Path, ...] = ()
+    text_files: tuple[Path, ...] | None = None
     languages: tuple[str, ...] = ()
     run_tests: bool = False
     allow_network_audit: bool = False
