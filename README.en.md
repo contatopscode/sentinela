@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml/badge.svg)](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml) [![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-Sentinela reviews Python projects with deterministic QA, security, and performance checks. For JavaScript and TypeScript projects it currently runs the secret scan only. An optional classifier only prioritizes findings produced by those tools; `fake` is the default and works without an API key or model-provider access.
+Sentinela reviews Python projects with deterministic QA, security, and performance checks. For JavaScript and TypeScript projects it runs the secret scan and, when explicitly authorized, the `package.json` `test` script and the dependency audit. An optional classifier only prioritizes findings produced by those tools; `fake` is the default and works without an API key or model-provider access.
 
 ## Installation
 
@@ -51,9 +51,9 @@ docker build -t sentinela .
 docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" sentinela
 ```
 
-Running tests executes code from the reviewed repository. Use isolation, such as a container, when reviewing untrusted code. Sentinela does not modify that repository. Dependency auditing is optional, accesses the network, and only runs with `--network-audit`. Test code may perform its own operations; run it in an isolated environment.
+Running tests executes code from the reviewed repository. Use isolation, such as a container, when reviewing untrusted code. Sentinela does not modify that repository. With `--run-tests` Sentinela runs `pytest` for a Python project and `npm test` for each `package.json` with `scripts.test`. `npm test` executes the command declared by the project (including `pretest` and `posttest`), honors the package `.npmrc`, and `--exclude` does not filter what that command reads. Dependency auditing is optional, accesses the network, and only runs with `--network-audit`. Test code may perform its own operations; run it in an isolated environment.
 
-External tools receive a minimal environment (`PATH`, `HOME`, locale and temp directories): keys such as `OPENAI_API_KEY` or `GITHUB_TOKEN` are not passed to the reviewed code through environment variables. If the target's tests need a variable, allow it by name in `SENTINELA_PASSTHROUGH_ENV` (comma-separated). Proxy and certificate settings are passed to `pip-audit` and `npm` only, and these auditors never receive `PYTHONPATH` or `PYTHONHOME`, not even through `SENTINELA_PASSTHROUGH_ENV`.
+External tools receive a minimal environment (`PATH`, `HOME`, locale and temp directories): keys such as `OPENAI_API_KEY` or `GITHUB_TOKEN` are not passed to the reviewed code through environment variables. If the target's tests need a variable, allow it by name in `SENTINELA_PASSTHROUGH_ENV` (comma-separated). Proxy and certificate settings are passed to the audit only (`pip-audit` and `npm audit`; `npm test` does not receive them), and these auditors never receive `PYTHONPATH` or `PYTHONHOME`, not even through `SENTINELA_PASSTHROUGH_ENV`.
 
 ### Dependency audit
 
@@ -112,7 +112,11 @@ On the CLI, `--sarif-output FILE` writes SARIF next to the main report without r
 
 ## Analyzers
 
-- **QA:** runs pytest only with `--run-tests`; retries once to identify flaky failures and reports changed files with no covered lines when `pytest-cov` is installed.
+- **QA:** runs tests only with `--run-tests`, detecting what the project declares:
+  - `pytest`, when there is a `test_*.py` or `*_test.py` file, or configuration at the root (`pytest.ini`; `[tool.pytest.ini_options]` in `pyproject.toml`; `[pytest]` or `[tool:pytest]` in `setup.cfg` or `tox.ini`);
+  - `npm test`, for each `package.json` with a non-empty `scripts.test`. A package below another one that already declares the script is not run again, and a `package.json` that is unreadable, invalid, larger than `SENTINELA_MAX_FILE_BYTES` or has no such script is silently ignored. Dependencies must already be installed (Sentinela does not run `npm install`).
+
+  Each failing suite is retried once to identify flaky failures, and the timeout applies per suite. Changed files with no covered lines and per-test durations exist for the pytest suite only (coverage requires `pytest-cov`). When no suite is detected, or pytest collects no tests, the report carries a warning. Test output never goes into the report.
 - **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`), including unquoted forms in `.env`, YAML and INI (`KEY=value`, `key: value`) and in SQL (`PASSWORD 'value'`). The evidence of these findings is only the marker, never the line content; references and placeholders are ignored (a prefix such as `dev-` or `test-` only counts when the value is a phrase of three or more lowercase words, with no digit) and, in source code, an unquoted value only counts when it has a digit. Uses Bandit when installed. `pip-audit` and `npm audit` query advisories only when explicitly enabled.
 - **Performance:** detects nested loops as a heuristic, uses Radon for complexity, and measures test durations during an authorized QA run.
 

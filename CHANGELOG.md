@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- QA agnóstico de linguagem: `--run-tests` detecta e roda o que o projeto declara, `pytest` (arquivo `test_*.py`/`*_test.py` ou configuração na raiz) e `npm test` (cada `package.json` com `scripts.test`, sem repetir pacotes abaixo de outro que já o declara). Achados da suíte npm apontam para o `package.json`, e não há cobertura nem duração para ela.
 - Auditoria de dependências para Python (`requirements*.txt` em modo congelado, sem executar pip, e `pyproject.toml` com `[project].dependencies`) e Node (`package-lock.json`, com `npm audit`), ativada por `--network-audit` (`--network-pip-audit` continua aceito). Os achados apontam para o manifesto, e falha, timeout ou ferramenta ausente viram aviso.
 - Na auditoria de dependências, `requirements*.txt` com inclusão `-r`/`--requirement` é recusado com aviso (o modo congelado não a lê), manifesto Python ilegível ou acima do limite de leitura gera aviso, os auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, e nomes de pacote e IDs de vulnerabilidade vindos deles que pareçam segredo ou fujam do formato esperado (PYSEC, CVE, GHSA, OSV; nomes PEP 503 e npm) viram um identificador opaco com prefixo `~` e hash, sem colidir com valores literais.
 - Opção `--exclude` (repetível) e variável `SENTINELA_EXCLUDE` (lista separada por vírgulas) para ignorar diretórios.
@@ -24,6 +25,9 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Alterado
 
+- Com `--run-tests`, o pytest só roda quando há teste ou configuração de pytest; sem nenhuma suíte, o relatório avisa. O código 5 do pytest (nenhum teste coletado) vira aviso em vez de falha.
+- Os ids dos achados de suíte passam a incluir a suíte (ex.: `qa-failure:pytest`), os títulos deixam de citar Python e pytest, e os avisos de `pytest` e `pytest-cov` ausentes só aparecem quando há suíte pytest.
+- `npm test` não recebe proxy nem certificados (só a auditoria os recebe) e, no timeout, encerra também os processos filhos (POSIX).
 - O mascaramento reconhece chaves com prefixo `sk-`: nomes de pacote e identificadores nesse formato viram identificador opaco na auditoria de dependências, e o valor não aparece no JSON, no SARIF nem no texto enviado ao classificador.
 - A evidência dos achados de segredo da varredura local passa a ser só o marcador `[SEGREDO:mascarado]`: o resto da linha podia carregar pedaço do valor para o relatório e para o classificador.
 - O coletor poda os diretórios excluídos antes de descer neles, em vez de listar tudo e filtrar depois, o que acelera repositórios com `node_modules`.
