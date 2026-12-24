@@ -103,4 +103,10 @@ def main(argv: list[str] | None = None) -> int:
         evaluation = runpy.run_path(str(project_root / "eval" / "run_eval.py"))
         return int(evaluation["main"]())
 
+    if args.command is None:
+        # Sem comando não há o que revisar: mostra o uso e sai com código de erro,
+        # em vez de imprimir nada e parecer que a revisão foi feita.
+        parser.print_help(sys.stderr)
+        return 2
+
     return 0
