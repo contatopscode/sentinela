@@ -103,7 +103,7 @@ On the CLI, `--sarif-output FILE` writes SARIF next to the main report without r
 ## Analyzers
 
 - **QA:** runs pytest only with `--run-tests`; retries once to identify flaky failures and reports changed files with no covered lines when `pytest-cov` is installed.
-- **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`) and uses Bandit when installed. `pip-audit` queries advisories only when explicitly enabled on the CLI.
+- **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`), including unquoted forms in `.env`, YAML and INI (`KEY=value`, `key: value`) and in SQL (`PASSWORD 'value'`); uses Bandit when installed. `pip-audit` queries advisories only when explicitly enabled on the CLI.
 - **Performance:** detects nested loops as a heuristic, uses Radon for complexity, and measures test durations during an authorized QA run.
 
 Missing external tools do not stop other analyzers; the report includes warnings. Select analyzers with the comma-separated `SENTINELA_ANALYZERS` variable (`qa,security,performance`).
@@ -133,7 +133,7 @@ Model decisions can be stored in a local SQLite cache at `~/.cache/sentinela/dec
 
 ## Evaluation
 
-`eval/` contains 25 synthetic code cases (Python and TypeScript), expected results, and an offline run using static tools and the fake classifier. In the run validated in this environment, analyzers matched all 25 expected cases (dataset precision and recall: 1.00), with zero external cost. Latency and percentiles are measured on each run by `python eval/run_eval.py`.
+`eval/` contains 29 synthetic code cases (Python, TypeScript, SQL, YAML and `.env`), expected results, and an offline run using static tools and the fake classifier. In the run validated in this environment, analyzers matched all 29 expected cases (dataset precision and recall: 1.00), with zero external cost. Latency and percentiles are measured on each run by `python eval/run_eval.py`.
 
 This small curated set validates the local workflow; it is not an independent evaluation on real-world repositories and does not measure a remote model's quality. JEV and the explainer are not included in this version: there is no adapter based on verified JEV documentation, and the explainer is optional in the plan.
 
