@@ -22,7 +22,7 @@ São especialmente relevantes:
 
 - vazamento de segredos ou de código para fora da máquina, inclusive ao provedor de modelos;
 - execução de código do repositório analisado sem `--run-tests`;
-- acesso à rede sem `--network-pip-audit` ou sem o classificador remoto configurado;
+- acesso à rede sem `--network-audit` ou sem o classificador remoto configurado;
 - falhas no mascaramento de credenciais antes das chamadas ao modelo.
 
 ---

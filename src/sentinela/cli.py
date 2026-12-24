@@ -25,9 +25,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Autoriza explicitamente a execução dos testes do repositório analisado",
     )
     review.add_argument(
+        "--network-audit",
         "--network-pip-audit",
+        dest="network_audit",
         action="store_true",
-        help="Autoriza o pip-audit a consultar a rede para auditar dependências",
+        help="Autoriza a auditoria de dependências a consultar a rede (pip-audit, npm audit)",
     )
     review.add_argument("--format", choices=("markdown", "json", "sarif"), default="markdown")
     review.add_argument(
@@ -83,7 +85,7 @@ def main(argv: list[str] | None = None) -> int:
             context = collect_context(
                 args.path,
                 run_tests=args.run_tests,
-                allow_network_audit=args.network_pip_audit,
+                allow_network_audit=args.network_audit,
                 enabled_analyzers=settings.analyzers,
                 enabled_tools=settings.tools + tuple(args.tool),
                 sarif_inputs=settings.sarif_inputs + tuple(args.sarif_input),
