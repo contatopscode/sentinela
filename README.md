@@ -81,9 +81,9 @@ sentinela review . --fail-on high --baseline base.json   # reprova só o que for
 - `SENTINELA_FAIL_ON` e `SENTINELA_BASELINE` fazem o mesmo por ambiente; a opção vence a variável, e `--fail-on none` desliga o bloqueio.
 - Códigos de saída: `0` revisão feita e gate aprovado (ou desligado); `1` há achado novo; `2` erro de uso ou operacional (caminho, configuração, baseline ilegível ou acima de `SENTINELA_MAX_FILE_BYTES`, falha ao gravar baseline ou SARIF).
 - Achado novo é o que está fora do baseline; sem baseline, todos contam. Achado marcado como falso positivo pelo classificador não bloqueia.
-- O baseline identifica cada achado pelo id, que em várias regras inclui a linha: se a linha mudar, o achado pode voltar a bloquear.
-- O arquivo guarda só id, analisador, regra, arquivo e linha, nunca título nem evidência. `--write-baseline` prevalece sobre `--baseline` na mesma execução.
-- Falha de analisador, ferramenta externa ou SARIF vira aviso no relatório e não reprova. Se o teto `SENTINELA_MAX_FINDINGS` (padrão 200) truncar o relatório, o gate reprova com código 1 em vez de avaliar uma lista incompleta: aumente o teto ou reduza o ruído com `--exclude`.
+- O baseline identifica cada achado pelo id e por uma impressão digital do conteúdo (hash; nunca o texto do segredo). Trocar um segredo por outro na mesma linha conta como achado novo; se a linha ou o conteúdo mudar, o achado pode voltar a bloquear.
+- O arquivo guarda id, impressão digital, analisador, regra, arquivo e linha, nunca título nem evidência. `--write-baseline` prevalece sobre `--baseline` na mesma execução.
+- Falha de analisador, ferramenta externa ou SARIF vira aviso no relatório e não reprova. Se o teto `SENTINELA_MAX_FINDINGS` (padrão 200) truncar o relatório, ou se algum arquivo de texto ficar fora da leitura (acima de `SENTINELA_MAX_FILE_BYTES` ou erro de leitura, aviso `Arquivo não lido:`), o gate reprova com código 1 em vez de avaliar uma varredura incompleta: aumente o teto ou o limite de arquivo, ou reduza o ruído com `--exclude`.
 
 #### Hook pre-push
 
@@ -93,12 +93,12 @@ Para bloquear o `git push` de um projeto analisado, crie o baseline uma vez, na 
 sentinela review . --write-baseline .git/sentinela-baseline.json
 ```
 
-Depois crie o hook (se já existir um `pre-push`, acrescente o comando a ele em vez de sobrescrever):
+Depois crie o hook (se já existir um `pre-push`, acrescente o comando a ele em vez de sobrescrever, mantendo o `|| exit $?` para que um comando posterior bem-sucedido não esconda a falha do Sentinela):
 
 ```sh
 cat > .git/hooks/pre-push <<'EOF'
 #!/bin/sh
-sentinela review . --fail-on high --baseline .git/sentinela-baseline.json
+sentinela review . --fail-on high --baseline .git/sentinela-baseline.json || exit $?
 EOF
 chmod +x .git/hooks/pre-push
 ```
