@@ -28,12 +28,22 @@ class CachedDecision(BaseModel):
 class CachingClassifier:
     name = "cache"
 
-    def __init__(self, classifier: Classifier, path: str | Path | None = None) -> None:
+    def __init__(
+        self,
+        classifier: Classifier,
+        path: str | Path | None = None,
+        *,
+        max_evidence_chars: int = 1000,
+    ) -> None:
         self.classifier = classifier
         self.path = Path(path) if path else _default_path()
         self.enabled = True
         self.cache_hits = 0
         self.cache_misses = 0
+        # A chave precisa refletir exatamente o texto que vai ao provedor: com
+        # um limite maior no mascaramento, dois achados que só diferem depois
+        # desse limite passariam a compartilhar a mesma chave.
+        self.max_evidence_chars = max_evidence_chars
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self._connect() as connection:
@@ -95,7 +105,7 @@ class CachingClassifier:
         return pendentes
 
     def _key(self, finding: Finding) -> str:
-        masked = mask_finding(finding)
+        masked = mask_finding(finding, self.max_evidence_chars)
         payload = masked.model_dump(mode="json", exclude={"id"})
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         model = getattr(self.classifier, "model", "")

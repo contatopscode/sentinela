@@ -7,10 +7,11 @@ from types import SimpleNamespace
 from sentinela.classify.cache import CachingClassifier
 from sentinela.classify.openai_classifier import DecisionBatch, OpenAIClassifier
 from sentinela.classify.router import BudgetedClassifier
-from sentinela.collector import AnalysisContext
+from sentinela.collector import AnalysisContext, collect_context
 from sentinela.guardrails import cap_findings
 from sentinela.masking import mask_finding, mask_text
 from sentinela.models import Analyzer, Decision, Finding, Report, Severity
+from sentinela.orchestrator import review
 from sentinela.report.sarif import render as render_sarif
 
 
@@ -153,6 +154,54 @@ def test_erro_inesperado_do_provedor_nao_e_engolido() -> None:
         pass
     else:
         raise AssertionError("o TypeError deveria terContinued")
+
+
+def test_cache_key_covers_the_whole_evidence_sent_to_the_provider(tmp_path: Path) -> None:
+    """Dois achados que só diferem depois do limite de evidência não podem
+    compartilhar a mesma chave de cache."""
+
+    class Contador:
+        name = "contador"
+        model = "configured-model"
+        input_tokens = 0
+        output_tokens = 0
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def classify(self, findings: list[Finding]) -> list[Decision]:
+            self.calls += 1
+            return [
+                Decision(finding_id=item.id, severity=item.raw_severity, confidence=1)
+                for item in findings
+            ]
+
+    cabeca = "A" * 1200
+    primeiro = _finding("um", evidence=cabeca + "SEGREDO-UM")
+    segundo = _finding("dois", evidence=cabeca + "SEGREDO-DOIS")
+
+    contador = Contador()
+    cache = CachingClassifier(contador, tmp_path / "cache.sqlite3", max_evidence_chars=5000)
+    cache.classify([primeiro])
+
+    segundo_contador = Contador()
+    cache2 = CachingClassifier(
+        segundo_contador, tmp_path / "cache.sqlite3", max_evidence_chars=5000
+    )
+    cache2.classify([segundo])
+
+    assert segundo_contador.calls == 1, "o segundo achado não devia vir do cache"
+
+
+def test_analisador_desconhecido_vira_erro_tratado(tmp_path: Path) -> None:
+    context = collect_context(tmp_path, enabled_analyzers=("bogus",))
+
+    try:
+        review(context)
+    except ValueError as exc:
+        assert "Analisador desconhecido" in str(exc)
+    else:
+        raise AssertionError("deveria ter sido recusado um analisador desconhecido")
 
 
 def test_masking_covers_all_finding_text_fields() -> None:

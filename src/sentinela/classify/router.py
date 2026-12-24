@@ -117,7 +117,9 @@ def build_classifier(settings: Settings) -> Classifier:
         max_output_tokens=settings.max_output_tokens,
         timeout_seconds=settings.request_timeout_seconds,
     )
-    cached = CachingClassifier(base, settings.cache_path)
+    cached = CachingClassifier(
+        base, settings.cache_path, max_evidence_chars=settings.max_evidence_chars
+    )
     return BudgetedClassifier(
         cached,
         max_cost_usd=settings.max_cost_usd,
