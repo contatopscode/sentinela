@@ -9,7 +9,7 @@ import pytest
 
 from sentinela.adapters.tools import ADAPTERS, ToolAdapter, run_adapter, tool_suggestions
 from sentinela.analyzers.commands import find_executable, run_command
-from sentinela.collector import DEFAULT_EXCLUDES, AnalysisContext
+from sentinela.collector import DEFAULT_EXCLUDES, AnalysisContext, collect_context
 from sentinela.config import load_settings
 from sentinela.models import Analyzer
 from sentinela.orchestrator import review
@@ -418,6 +418,25 @@ def test_real_ruff_reports_findings_without_writing_cache(tmp_path: Path) -> Non
     # O relatório também filtra excluídos; a saída crua prova que o Ruff nem os leu.
     assert "gen.py" not in raw
     assert not (tmp_path / ".ruff_cache").exists()
+
+
+@needs_ruff
+def test_oversized_python_file_still_counts_as_python(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("import os\n\n" + "x = 1\n" * 64, encoding="utf-8")
+    (tmp_path / "README.md").write_text("# projeto\n", encoding="utf-8")
+
+    context = collect_context(
+        tmp_path,
+        enabled_analyzers=(),
+        enabled_tools=("ruff",),
+        max_file_bytes=64,
+    )
+    report = review(context)
+
+    assert {path.name for path in context.text_files} == {"README.md"}
+    assert set(context.languages) == {"python", "markdown"}
+    assert [(item.rule, item.file) for item in report.findings] == [("F401", "app.py")]
+    assert not any("ignorada" in warning for warning in report.warnings)
 
 
 @needs_ruff

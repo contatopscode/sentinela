@@ -69,6 +69,23 @@ def test_languages_are_detected_by_frequency(tmp_path: Path) -> None:
     assert detect_languages([]) == ()
 
 
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("app.py", b"import os\n"),
+        ("blob.py", b"\x00import os\n"),
+    ],
+)
+def test_languages_do_not_depend_on_text_limits(tmp_path: Path, name: str, content: bytes) -> None:
+    (tmp_path / name).write_bytes(content)
+    _write(tmp_path, "notas.md", "# notas\n")
+
+    context = collect_context(tmp_path, max_file_bytes=8)
+
+    assert {path.name for path in context.text_files} == {"notas.md"}
+    assert set(context.languages) == {"python", "markdown"}
+
+
 def test_secret_scan_reaches_files_outside_python_and_javascript(tmp_path: Path) -> None:
     _write(tmp_path, "db/002.sql", "SET password = 'senha-de-producao-123';\n")
 
