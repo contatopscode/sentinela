@@ -226,7 +226,7 @@ def test_npm_runs_with_prefix_from_a_neutral_directory(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("results", "rule", "severity", "title", "evidence"),
+    ("results", "rule", "severity", "title", "evidence", "calls"),
     [
         (
             [1, 1],
@@ -234,6 +234,7 @@ def test_npm_runs_with_prefix_from_a_neutral_directory(tmp_path: Path) -> None:
             Severity.HIGH,
             "A suíte de testes falhou",
             "npm test em apps/web retornou código 1; detalhes omitidos.",
+            2,
         ),
         (
             [1, 0],
@@ -241,6 +242,7 @@ def test_npm_runs_with_prefix_from_a_neutral_directory(tmp_path: Path) -> None:
             Severity.MEDIUM,
             "Um ou mais testes falharam e passaram na repetição",
             "npm test em apps/web falhou e passou na repetição; detalhes omitidos.",
+            2,
         ),
         (
             [TimeoutError],
@@ -248,13 +250,15 @@ def test_npm_runs_with_prefix_from_a_neutral_directory(tmp_path: Path) -> None:
             Severity.HIGH,
             "npm test em apps/web excedeu o limite de tempo",
             "",
+            1,
         ),
         (
             [2, TimeoutError],
-            "qa-failure",
+            "qa-timeout",
             Severity.HIGH,
-            "A suíte de testes falhou",
-            "npm test em apps/web retornou código 2; detalhes omitidos.",
+            "npm test em apps/web excedeu o limite de tempo",
+            "",
+            2,
         ),
     ],
 )
@@ -265,17 +269,43 @@ def test_npm_problems_are_reported_on_the_package_json(
     severity: Severity,
     title: str,
     evidence: str,
+    calls: int,
 ) -> None:
     _package(tmp_path, "apps/web/package.json")
+    runner = Runner(npm=results)
 
-    (finding,) = QAAnalyzer(runner=Runner(npm=results)).run(_context(tmp_path))
+    (finding,) = QAAnalyzer(runner=runner).run(_context(tmp_path))
 
+    assert len(runner.commands) == calls
     assert finding.id == f"{rule}:npm:apps/web"
     assert finding.rule == rule
     assert finding.raw_severity is severity
     assert finding.title == title
     assert finding.evidence == evidence
     assert finding.file == "apps/web/package.json"
+
+
+def test_retry_that_cannot_start_keeps_the_failure(tmp_path: Path) -> None:
+    _package(tmp_path, "apps/web/package.json")
+
+    found, warnings = _run(_context(tmp_path), Runner(npm=[2, PermissionError]))
+
+    assert found == [("qa-failure:npm:apps/web", "apps/web/package.json")]
+    assert warnings == ["Repetição de npm test em apps/web não foi executada: PermissionError"]
+
+
+def test_retry_that_loses_the_tool_keeps_the_failure_and_skips_the_rest(
+    tmp_path: Path,
+) -> None:
+    _package(tmp_path, "apps/api/package.json")
+    _package(tmp_path, "apps/web/package.json")
+    runner = Runner(npm=[2, ToolUnavailableError])
+
+    found, warnings = _run(_context(tmp_path), runner)
+
+    assert found == [("qa-failure:npm:apps/api", "apps/api/package.json")]
+    assert warnings == [MISSING_NPM]
+    assert len(runner.commands) == 2
 
 
 def test_pytest_and_npm_findings_have_distinct_ids(tmp_path: Path) -> None:
@@ -418,6 +448,92 @@ def test_uncovered_files_come_only_from_pytest_coverage(
     assert finding.title == "Arquivo alterado sem linhas cobertas"
 
 
+def _write_junit(command: list[str], content: str) -> None:
+    index = command.index("--junitxml")
+    Path(command[index + 1]).write_text(content, encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "isto não é xml",
+        '<!DOCTYPE x [<!ENTITY a "b">]><testsuite />',
+        '<testsuite><testcase classname="tests.test_slow" name="test_slow" time="nan" /></testsuite>',
+        '<testsuite><testcase classname="tests.test_slow" name="test_slow" time="-1" /></testsuite>',
+        '<testsuite><testcase classname="tests.test_slow" name="test_slow" time="muito" /></testsuite>',
+        '<testsuite><testcase classname="tests.test_slow" time="1.0" /></testsuite>',
+        '<testsuite><testcase name="test_slow" time="1.0" /></testsuite>',
+    ],
+)
+def test_invalid_junit_entries_are_ignored(tmp_path: Path, content: str) -> None:
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, content)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert durations == ()
+
+
+def test_durations_come_from_the_junit_report(tmp_path: Path) -> None:
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+    _write(tmp_path, "tests/test_group.py", "class TestGroup:\n    pass\n")
+    xml = (
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites><testsuite name="pytest">'
+        '<testcase classname="tests.test_slow" name="test_slow" time="1.50" />'
+        '<testcase classname="tests.test_group.TestGroup" name="test_m" time="0.25" />'
+        "</testsuite></testsuites>"
+    )
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        assert "--durations=0" not in command
+        _write_junit(command, xml)
+        return 0, "1.25s call segredo-exemplo-123\n", ""
+
+    findings, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert findings == []
+    assert durations == (
+        ("tests/test_slow.py::test_slow", 1.5),
+        ("tests/test_group.py::TestGroup::test_m", 0.25),
+    )
+
+
+def test_raw_test_output_never_reaches_the_reports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = "segredo-exemplo-123"
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(
+            command,
+            '<testsuite><testcase classname="tests.test_slow" '
+            'name="test_slow" time="2.00" /></testsuite>',
+        )
+        return 0, f"1.25s call {marker}\n", ""
+
+    monkeypatch.setattr("sentinela.orchestrator.QAAnalyzer", partial(QAAnalyzer, runner))
+    context = collect_context(tmp_path, run_tests=True, enabled_analyzers=("qa", "performance"))
+
+    report = review(context)
+
+    assert [finding.id for finding in report.findings] == [
+        "slow-test:tests/test_slow.py::test_slow"
+    ]
+    rendered_reports = (
+        json_out.render(report),
+        sarif.render(report),
+        markdown.render(report, show_false_positives=True),
+    )
+    for rendered in rendered_reports:
+        assert marker not in rendered
+        assert "tests/test_slow.py" in rendered
+
+
 def test_node_review_does_not_require_pytest_and_hides_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -445,9 +561,13 @@ def test_npm_test_environment_has_no_proxy(tmp_path: Path, monkeypatch: pytest.M
 
     _, test_output, _ = run_command(["npm", "test", "--prefix", str(tmp_path)], context)
     _, audit_output, _ = run_command(["npm", "audit"], context)
+    explicit = AnalysisContext(root=tmp_path, python_files=(), passthrough_env=("HTTPS_PROXY",))
+    _, allowed_output, _ = run_command(["npm", "test", "--prefix", str(tmp_path)], explicit)
 
     assert "HTTPS_PROXY" not in test_output
     assert "HTTPS_PROXY" in audit_output
+    # SENTINELA_PASSTHROUGH_ENV é autorização explícita pelo nome da variável.
+    assert "HTTPS_PROXY=http://proxy.invalid:3128" in allowed_output
 
 
 @posix_only

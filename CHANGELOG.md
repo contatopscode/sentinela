@@ -27,7 +27,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 - Com `--run-tests`, o pytest só roda quando há teste ou configuração de pytest; sem nenhuma suíte, o relatório avisa. O código 5 do pytest (nenhum teste coletado) vira aviso em vez de falha.
 - Os ids dos achados de suíte passam a incluir a suíte (ex.: `qa-failure:pytest`), os títulos deixam de citar Python e pytest, e os avisos de `pytest` e `pytest-cov` ausentes só aparecem quando há suíte pytest.
-- `npm test` não recebe proxy nem certificados (só a auditoria os recebe) e, no timeout, encerra também os processos filhos (POSIX).
+- `npm test` não recebe proxy nem certificados por padrão (só a auditoria os recebe; listar a variável em `SENTINELA_PASSTHROUGH_ENV` ainda a repassa) e, no timeout, encerra também os processos filhos (POSIX). As durações por teste vêm do relatório JUnit gerado pelo pytest, não do texto de saída; repetição que não consegue iniciar preserva o `qa-failure` com aviso, e timeout na repetição vira `qa-timeout`.
 - O mascaramento reconhece chaves com prefixo `sk-`: nomes de pacote e identificadores nesse formato viram identificador opaco na auditoria de dependências, e o valor não aparece no JSON, no SARIF nem no texto enviado ao classificador.
 - A evidência dos achados de segredo da varredura local passa a ser só o marcador `[SEGREDO:mascarado]`: o resto da linha podia carregar pedaço do valor para o relatório e para o classificador.
 - O coletor poda os diretórios excluídos antes de descer neles, em vez de listar tudo e filtrar depois, o que acelera repositórios com `node_modules`.

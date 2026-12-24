@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
-import re
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from dataclasses import replace
 from pathlib import Path
 from time import monotonic
@@ -31,6 +32,20 @@ _PYTEST_NO_TESTS = 5
 # No Windows o npm é um .cmd, e o cmd.exe interpreta estes caracteres no caminho.
 _WINDOWS = os.name == "nt"
 _CMD_METACHARACTERS = frozenset('&|<>^%!"')
+
+# As durações vêm do relatório JUnit gerado pelo pytest, nunca do texto de saída.
+# O XML é lido com limite de tamanho e sem DTD, para não confiar no conteúdo.
+_MAX_JUNIT_BYTES = 8 * 1024 * 1024
+_MAX_JUNIT_CASES = 10_000
+
+
+class _RetryInterrupted(Exception):
+    """A repetição não pôde ser iniciada depois de uma falha já observada."""
+
+    def __init__(self, finding: Finding, cause: BaseException) -> None:
+        super().__init__(type(cause).__name__)
+        self.finding = finding
+        self.cause = cause
 
 
 class QAAnalyzer:
@@ -67,6 +82,16 @@ class QAAnalyzer:
                 else:
                     suite_findings = self._run_npm(suite, context)
                 findings.extend(suite_findings)
+            except _RetryInterrupted as interrupted:
+                findings.append(interrupted.finding)
+                if isinstance(interrupted.cause, ToolUnavailableError):
+                    missing.add(suite.tool)
+                    self.warnings.append(f"Ferramenta opcional ausente: {suite.tool}")
+                else:
+                    self.warnings.append(
+                        f"Repetição de {suite.label} não foi executada: "
+                        f"{type(interrupted.cause).__name__}"
+                    )
             except ToolUnavailableError:
                 missing.add(suite.tool)
                 self.warnings.append(f"Ferramenta opcional ausente: {suite.tool}")
@@ -84,7 +109,7 @@ class QAAnalyzer:
         with tempfile.TemporaryDirectory(prefix="sentinela-qa-") as temp_dir:
             junit = Path(temp_dir) / "results.xml"
             coverage_json = Path(temp_dir) / "coverage.json"
-            command = ["pytest", "--junitxml", str(junit), "--durations=0", "-q"]
+            command = ["pytest", "--junitxml", str(junit), "-q"]
             if coverage_enabled:
                 command.extend(["--cov", f"--cov-report=json:{coverage_json}"])
             command.extend(["-p", "no:cacheprovider"])
@@ -92,17 +117,20 @@ class QAAnalyzer:
                 context,
                 coverage_file=Path(temp_dir) / ".coverage",
             )
-            findings, stdout, code = self._execute(
+            findings, code = self._execute(
                 suite, command, command_context, no_tests_code=_PYTEST_NO_TESTS
             )
             if not coverage_enabled:
                 self.warnings.append(_NO_COVERAGE_WARNING)
+            if code is None:
+                return findings, ()
             if code == _PYTEST_NO_TESTS:
                 self.warnings.append("Nenhum teste coletado por pytest.")
                 return [], ()
-            if code is not None and coverage_json.exists():
+            if coverage_json.exists():
                 findings.extend(self._uncovered_findings(coverage_json, context))
-        return findings, _parse_durations(stdout)
+            durations = _junit_durations(junit, context)
+        return findings, durations
 
     def _run_npm(self, suite: Suite, context: AnalysisContext) -> list[Finding]:
         directory = str(suite.directory)
@@ -116,7 +144,7 @@ class QAAnalyzer:
         # corrente; o script roda no diretório do pacote indicado por --prefix.
         with tempfile.TemporaryDirectory(prefix="sentinela-qa-npm-") as neutral:
             isolated = replace(context, root=Path(neutral))
-            findings, _, _ = self._execute(suite, ["npm", "test", "--prefix", directory], isolated)
+            findings, _ = self._execute(suite, ["npm", "test", "--prefix", directory], isolated)
         return findings
 
     def _execute(
@@ -126,32 +154,34 @@ class QAAnalyzer:
         context: AnalysisContext,
         *,
         no_tests_code: int | None = None,
-    ) -> tuple[list[Finding], str, int | None]:
+    ) -> tuple[list[Finding], int | None]:
         """Roda a suíte, repetindo uma vez em caso de falha.
 
-        Devolve os achados, a saída mais recente e o código da primeira execução
-        (None quando ela excedeu o tempo).
+        Devolve os achados e o código da primeira execução (None quando alguma
+        execução excedeu o tempo). A saída do comando nunca é guardada.
         """
         started = monotonic()
         try:
-            code, stdout, _ = self.runner(command, context)
+            code, _, _ = self.runner(command, context)
         except TimeoutError:
-            title = f"{suite.label} excedeu o limite de tempo"
-            return [self._suite_finding(suite, "qa-timeout", title, Severity.HIGH)], "", None
+            return [self._timeout_finding(suite)], None
         if code in (0, no_tests_code):
-            return [], stdout, code
+            return [], code
 
         # A repetição para caçar teste instável não pode dobrar o tempo
         # da etapa: ela só roda com o orçamento que sobrou.
         remaining = context.timeout_seconds - (monotonic() - started)
         if remaining <= 0:
-            retry_code, retry_stdout = code, ""
+            retry_code = code
         else:
             retry_context = replace(context, timeout_seconds=max(1, int(remaining)))
             try:
-                retry_code, retry_stdout, _ = self.runner(command, retry_context)
+                retry_code, _, _ = self.runner(command, retry_context)
             except TimeoutError:
-                retry_code, retry_stdout = 124, ""
+                return [self._timeout_finding(suite)], None
+            except (ToolUnavailableError, OSError) as exc:
+                # A falha já observada não se perde se a repetição não inicia.
+                raise _RetryInterrupted(self._failure_finding(suite, code), exc) from exc
         if retry_code == 0:
             finding = self._suite_finding(
                 suite,
@@ -161,14 +191,25 @@ class QAAnalyzer:
                 f"{suite.label} falhou e passou na repetição; detalhes omitidos.",
             )
         else:
-            finding = self._suite_finding(
-                suite,
-                "qa-failure",
-                "A suíte de testes falhou",
-                Severity.HIGH,
-                f"{suite.label} retornou código {code}; detalhes omitidos.",
-            )
-        return [finding], retry_stdout or stdout, code
+            finding = self._failure_finding(suite, code)
+        return [finding], code
+
+    def _timeout_finding(self, suite: Suite) -> Finding:
+        return self._suite_finding(
+            suite,
+            "qa-timeout",
+            f"{suite.label} excedeu o limite de tempo",
+            Severity.HIGH,
+        )
+
+    def _failure_finding(self, suite: Suite, code: int) -> Finding:
+        return self._suite_finding(
+            suite,
+            "qa-failure",
+            "A suíte de testes falhou",
+            Severity.HIGH,
+            f"{suite.label} retornou código {code}; detalhes omitidos.",
+        )
 
     def _uncovered_findings(self, coverage_json: Path, context: AnalysisContext) -> list[Finding]:
         """Reporta fontes alteradas sem linhas cobertas."""
@@ -256,8 +297,86 @@ def _changed_python_files(context: AnalysisContext) -> set[str]:
     return paths
 
 
-def _parse_durations(output: str) -> tuple[tuple[str, float], ...]:
-    return tuple(
-        (node, float(duration))
-        for duration, node in re.findall(r"([0-9]+\.[0-9]+)s\s+call\s+(.+)", output)
-    )
+def _junit_durations(junit: Path, context: AnalysisContext) -> tuple[tuple[str, float], ...]:
+    """Lê as durações do relatório JUnit gerado pelo pytest, nunca do texto de saída."""
+    try:
+        if junit.stat().st_size > _MAX_JUNIT_BYTES:
+            return ()
+        raw = junit.read_bytes()
+    except OSError:
+        return ()
+    # O pytest não gera DTD: recusar evita expansão de entidades.
+    if b"<!DOCTYPE" in raw or b"<!ENTITY" in raw:
+        return ()
+    try:
+        tree = ET.fromstring(raw)
+    except (ET.ParseError, ValueError, RecursionError):
+        return ()
+    durations: list[tuple[str, float]] = []
+    for case in tree.iter("testcase"):
+        if len(durations) >= _MAX_JUNIT_CASES:
+            break
+        node = _case_node(case.get("classname"), case.get("name"), context)
+        seconds = _case_seconds(case.get("time"))
+        if node is None or seconds is None:
+            continue
+        durations.append((node, seconds))
+    return tuple(durations)
+
+
+def _case_seconds(value: str | None) -> float | None:
+    if value is None:
+        return None
+    try:
+        seconds = float(value)
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
+def _case_node(classname: str | None, name: str | None, context: AnalysisContext) -> str | None:
+    if not classname or not name:
+        return None
+    parts = classname.split(".")
+    if not all(parts):
+        return None
+    origin = _module_origin(parts, context)
+    if origin is None:
+        return "::".join(["/".join(parts) + ".py", name])
+    size, relative = origin
+    return "::".join([relative, *parts[size:], name])
+
+
+def _module_origin(parts: list[str], context: AnalysisContext) -> tuple[int, str] | None:
+    """Descobre o arquivo do módulo a partir do classname do JUnit.
+
+    O pytest não grava o caminho no XML: o classname é o módulo pontuado, com
+    o nome da classe quando houver. Tenta o caminho direto na raiz e, se o
+    módulo não estiver lá (testes em subpasta sem __init__.py), procura entre
+    os arquivos Python coletados pelo sufixo do caminho.
+    """
+    for size in range(len(parts), 0, -1):
+        relative = "/".join(parts[:size]) + ".py"
+        try:
+            if (context.root / relative).is_file():
+                return size, relative
+        except OSError:
+            break
+    known: list[str] = []
+    for path in context.python_files:
+        try:
+            known.append(path.relative_to(context.root).as_posix())
+        except ValueError:
+            continue
+    for size in range(len(parts), 0, -1):
+        suffix = "/".join(parts[:size]) + ".py"
+        matches = [
+            candidate
+            for candidate in known
+            if candidate == suffix or candidate.endswith("/" + suffix)
+        ]
+        if matches:
+            return size, min(matches, key=lambda candidate: (len(candidate), candidate))
+    return None

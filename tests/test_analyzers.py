@@ -19,16 +19,23 @@ def test_qa_does_not_run_tests_without_explicit_opt_in(tmp_path: Path) -> None:
 
 def test_qa_collects_test_durations_in_one_execution(tmp_path: Path) -> None:
     calls = 0
+    source = tmp_path / "tests" / "test_slow.py"
+    source.parent.mkdir()
+    source.write_text("def test_slow():\n    pass\n", encoding="utf-8")
 
     def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
         nonlocal calls
         calls += 1
-        assert "--durations=0" in command
-        return 0, "1.50s call tests/test_slow.py::test_slow\n", ""
+        assert "--durations=0" not in command
+        junit = command[command.index("--junitxml") + 1]
+        Path(junit).write_text(
+            '<testsuite><testcase classname="tests.test_slow" '
+            'name="test_slow" time="1.50" /></testsuite>',
+            encoding="utf-8",
+        )
+        return 0, "", ""
 
-    context = AnalysisContext(
-        root=tmp_path, python_files=(tmp_path / "test_slow.py",), run_tests=True
-    )
+    context = AnalysisContext(root=tmp_path, python_files=(source,), run_tests=True)
 
     findings, durations = QAAnalyzer(runner=runner).run_with_durations(context)
 
