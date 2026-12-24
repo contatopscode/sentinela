@@ -32,6 +32,9 @@ class Finding(BaseModel):
     file: str
     line: int | None = Field(default=None, ge=1)
     evidence: str = ""
+    # Identidade de conteúdo para o baseline: hash, nunca texto bruto do achado.
+    # Fica fora das saídas (JSON, SARIF) para não mudar o contrato do relatório.
+    fingerprint: str = Field(default="", exclude=True)
     raw_severity: Severity
 
 

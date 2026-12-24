@@ -5,10 +5,19 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from sentinela.guardrails import AVISO_TRUNCAMENTO, ORDEM_SEVERIDADE
+from sentinela.fingerprint import content_fingerprint
+from sentinela.guardrails import (
+    AVISO_ARQUIVO_OMITIDO,
+    AVISO_TRUNCAMENTO,
+    ORDEM_SEVERIDADE,
+)
 from sentinela.models import Finding, Report, Severity
 
 _VERSAO_BASELINE = 1
+BaselineKey = tuple[str, str]
+_ENTRADA_INVALIDA = (
+    "cada item de findings precisa de um objeto com id preenchido e fingerprint em texto"
+)
 
 
 def actionable_findings(report: Report) -> list[tuple[Finding, Severity]]:
@@ -24,19 +33,38 @@ def actionable_findings(report: Report) -> list[tuple[Finding, Severity]]:
     return actionable
 
 
+def finding_key(finding: Finding) -> BaselineKey:
+    """Identidade do achado no baseline: id mais impressão digital do conteúdo.
+
+    A impressão digital vem do analisador quando há texto bruto (segredos, Bandit,
+    SARIF); sem ela, é derivada dos campos visíveis. O id sozinho não distingue,
+    por exemplo, dois segredos diferentes na mesma linha.
+    """
+    fingerprint = finding.fingerprint or content_fingerprint(
+        f"{finding.id}\x00{finding.title}\x00{finding.evidence}"
+    )
+    return (finding.id, fingerprint)
+
+
+def baseline_keys(report: Report) -> frozenset[BaselineKey]:
+    """Chaves que a revisão atual produziria no baseline."""
+    return frozenset(finding_key(finding) for finding, _ in actionable_findings(report))
+
+
 def snapshot(report: Report) -> list[dict[str, object]]:
     """Entradas do baseline, sem título nem evidência: o arquivo não carrega texto de achado."""
-    entries: dict[str, dict[str, object]] = {
-        finding.id: {
-            "id": finding.id,
+    entries: dict[BaselineKey, dict[str, object]] = {}
+    for finding, _ in actionable_findings(report):
+        key = finding_key(finding)
+        entries[key] = {
+            "id": key[0],
+            "fingerprint": key[1],
             "analyzer": finding.analyzer.value,
             "rule": finding.rule,
             "file": finding.file,
             "line": finding.line,
         }
-        for finding, _ in actionable_findings(report)
-    }
-    return [entries[identifier] for identifier in sorted(entries)]
+    return [entries[key] for key in sorted(entries)]
 
 
 def is_truncated(report: Report) -> bool:
@@ -44,20 +72,29 @@ def is_truncated(report: Report) -> bool:
     return any(warning.startswith(AVISO_TRUNCAMENTO) for warning in report.warnings)
 
 
+def has_omitted_files(report: Report) -> bool:
+    """Algum arquivo de texto ficou fora da varredura? Varredura incompleta não aprova."""
+    return any(warning.startswith(AVISO_ARQUIVO_OMITIDO) for warning in report.warnings)
+
+
 def blocking_findings(
-    report: Report, baseline_ids: frozenset[str], threshold: Severity
+    report: Report, baseline: frozenset[BaselineKey], threshold: Severity
 ) -> list[Finding]:
     """Achados acionáveis fora do baseline com severidade igual ou acima do limiar."""
     limit = ORDEM_SEVERIDADE[threshold]
     return [
         finding
         for finding, severity in actionable_findings(report)
-        if finding.id not in baseline_ids and ORDEM_SEVERIDADE[severity] <= limit
+        if finding_key(finding) not in baseline and ORDEM_SEVERIDADE[severity] <= limit
     ]
 
 
-def load_baseline(path: Path, *, max_bytes: int) -> frozenset[str]:
-    """Lê os ids conhecidos; conteúdo inválido vira ValueError e falha de abertura, OSError."""
+def load_baseline(path: Path, *, max_bytes: int) -> frozenset[BaselineKey]:
+    """Lê as chaves conhecidas; conteúdo inválido vira ValueError e falha de abertura, OSError.
+
+    Entrada sem fingerprint carrega impressão digital vazia: não casa com achados
+    novos e por isso só bloqueia (fail-closed), nunca aprova por engano.
+    """
     with path.open("rb") as handle:
         data = handle.read(max_bytes + 1)
     if len(data) > max_bytes:
@@ -77,13 +114,16 @@ def load_baseline(path: Path, *, max_bytes: int) -> frozenset[str]:
     findings = document.get("findings")
     if not isinstance(findings, list):
         raise ValueError("o campo findings precisa ser uma lista")  # noqa: TRY004
-    identifiers: set[str] = set()
+    keys: set[BaselineKey] = set()
     for entry in findings:
-        identifier = entry.get("id") if isinstance(entry, dict) else None
-        if not isinstance(identifier, str) or not identifier:
-            raise ValueError("cada item de findings precisa ser um objeto com id preenchido")
-        identifiers.add(identifier)
-    return frozenset(identifiers)
+        if not isinstance(entry, dict):
+            raise ValueError(_ENTRADA_INVALIDA)  # noqa: TRY004
+        identifier = entry.get("id")
+        fingerprint = entry.get("fingerprint", "")
+        if not isinstance(identifier, str) or not identifier or not isinstance(fingerprint, str):
+            raise ValueError(_ENTRADA_INVALIDA)
+        keys.add((identifier, fingerprint))
+    return frozenset(keys)
 
 
 def write_baseline(path: Path, report: Report) -> None:

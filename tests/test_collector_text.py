@@ -41,8 +41,29 @@ def test_binary_and_oversized_files_stay_out(tmp_path: Path) -> None:
 
     found = {path.name for path in context.text_files}
     assert found == {"ok.txt"}
+    assert context.omitted_files == ("grande.sql: acima do limite de 1024 bytes",)
     assert not is_text_file(tmp_path / "imagem.png")
     assert not is_text_file(tmp_path / "grande.sql", max_bytes=1024)
+
+
+def test_unreadable_file_is_recorded_as_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path, "ok.txt")
+    ilegivel = _write(tmp_path, "ilegivel.txt")
+    original = Path.open
+
+    def open_falha(self: Path, *args, **kwargs):
+        if self == ilegivel:
+            raise PermissionError("sem permissao")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_falha)
+
+    context = collect_context(tmp_path)
+
+    assert [path.name for path in context.text_files] == ["ok.txt"]
+    assert context.omitted_files == ("ilegivel.txt: erro de leitura (PermissionError)",)
 
 
 def test_declarations_and_minified_bundles_are_not_project_code(tmp_path: Path) -> None:

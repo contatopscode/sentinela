@@ -137,6 +137,22 @@ def test_achado_de_segredo_continua_sendo_reportado(tmp_path: Path) -> None:
     assert finding.file == "app.py"
 
 
+def test_impressao_digital_distingue_segredo_na_mesma_linha(tmp_path: Path) -> None:
+    source = tmp_path / "app.py"
+    source.write_text('API_KEY = "' + SEGREDO + '"\n', encoding="utf-8")
+    (primeiro,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(_contexto(tmp_path, source))
+    source.write_text('API_KEY = "outro-segredo-ficticio-456"\n', encoding="utf-8")
+    (segundo,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(_contexto(tmp_path, source))
+
+    assert primeiro.id == segundo.id
+    assert primeiro.fingerprint
+    assert primeiro.fingerprint != segundo.fingerprint
+    assert SEGREDO not in primeiro.fingerprint
+    assert "outro-segredo" not in segundo.fingerprint
+    # A impressão digital é só do baseline; não entra no JSON do relatório.
+    assert "fingerprint" not in primeiro.model_dump_json()
+
+
 @pytest.mark.parametrize(
     ("name", "line", "pieces"),
     [

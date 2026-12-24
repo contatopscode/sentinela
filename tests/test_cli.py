@@ -80,6 +80,10 @@ def _baseline(path: Path, *identifiers: str) -> str:
     return str(path)
 
 
+def _gravar_baseline(projeto: Path, destino: Path, *arguments: str) -> None:
+    assert main(["review", str(projeto), "--write-baseline", str(destino), *arguments]) == 0
+
+
 def test_sem_gate_o_achado_nao_muda_o_codigo_de_saida(projeto: Path, capsys) -> None:
     assert main(["review", str(projeto)]) == 0
     assert capsys.readouterr().err == ""
@@ -106,10 +110,29 @@ def test_reprovacao_nao_contamina_o_stdout(projeto: Path, capsys, formato: str) 
 
 
 def test_baseline_suprime_o_achado_conhecido(projeto: Path, tmp_path: Path, capsys) -> None:
-    baseline = _baseline(tmp_path / "base.json", _ID_DO_ACHADO)
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
 
-    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", baseline]) == 0
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 0
     assert capsys.readouterr().err == ""
+
+
+def test_baseline_nao_suprime_segredo_novo_na_mesma_linha(
+    projeto: Path, tmp_path: Path, capsys
+) -> None:
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "app.py").write_text('API_KEY = "outro-segredo-ficticio-456"\n', encoding="utf-8")
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.err == _MENSAGEM_DO_GATE
+    texto = destino.read_text(encoding="utf-8")
+    assert "nao-e-um-segredo" not in texto
+    assert "outro-segredo-ficticio" not in texto
 
 
 @pytest.mark.parametrize("conteudo", [None, "{", '{"version": 2, "findings": []}'])
@@ -200,9 +223,12 @@ def test_variavel_de_gate_invalida_e_erro_de_uso(
 
 
 def test_opcao_baseline_sobrescreve_a_variavel(
-    projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    monkeypatch.setenv("SENTINELA_BASELINE", _baseline(tmp_path / "env.json", _ID_DO_ACHADO))
+    env = tmp_path / "env.json"
+    _gravar_baseline(projeto, env)
+    capsys.readouterr()
+    monkeypatch.setenv("SENTINELA_BASELINE", str(env))
     vazio = _baseline(tmp_path / "vazio.json")
 
     assert main(["review", str(projeto), "--fail-on", "high"]) == 0
@@ -216,16 +242,55 @@ def test_relatorio_truncado_reprova_o_gate(
     # O segundo (novo) foi omitido: o gate precisa reprovar em vez de aprovar.
     (projeto / "app.py").write_text(_LINHA_COM_ACHADO * 2, encoding="utf-8")
     monkeypatch.setenv("SENTINELA_MAX_FINDINGS", "1")
-    baseline = _baseline(tmp_path / "base.json", _ID_DO_ACHADO)
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
 
     assert main(["review", str(projeto)]) == 0
     capsys.readouterr()
-    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", baseline]) == 1
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
 
     captured = capsys.readouterr()
     assert "# Relatório Sentinela" in captured.out
     assert "truncado" in captured.err
     assert "SENTINELA_MAX_FINDINGS" in captured.err
+
+
+@pytest.mark.parametrize("modo", ["tamanho", "leitura"])
+def test_arquivo_omitido_reprova_o_gate(
+    projeto: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
+    modo: str,
+) -> None:
+    extra = projeto / "extra.txt"
+    extra.write_text("conteudo comum\n" * 100, encoding="utf-8")
+    if modo == "tamanho":
+        monkeypatch.setenv("SENTINELA_MAX_FILE_BYTES", "1024")
+    else:
+        original = Path.open
+
+        def open_falha(self: Path, *args, **kwargs):
+            if self == extra:
+                raise PermissionError("sem permissao")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", open_falha)
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+
+    assert main(["review", str(projeto)]) == 0
+    capsys.readouterr()
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    captured = capsys.readouterr()
+    assert "# Relatório Sentinela" in captured.out
+    assert "Arquivo não lido: extra.txt" in captured.out
+    assert "SENTINELA_MAX_FILE_BYTES" in captured.err
+    if modo == "leitura":
+        assert "erro de leitura" in captured.out
 
 
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:

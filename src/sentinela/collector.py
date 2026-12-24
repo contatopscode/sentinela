@@ -106,6 +106,8 @@ LANGUAGE_BY_SUFFIX: dict[str, str] = {
 # Teto padrão de tamanho para um arquivo ser lido como texto.
 DEFAULT_MAX_FILE_BYTES = 1_000_000
 
+_BINARY_ISSUE = "binário"
+
 
 def is_script_source(path: Path) -> bool:
     """Declarações de tipo e bundles minificados não são código escrito no projeto."""
@@ -115,20 +117,31 @@ def is_script_source(path: Path) -> bool:
     return path.suffix in SCRIPT_SUFFIXES
 
 
+def _text_file_issue(path: Path, *, max_bytes: int) -> str | None:
+    """Motivo para o arquivo não ser lido como texto; None quando é texto legível.
+
+    Binário (`_BINARY_ISSUE`) é política de sempre; os demais motivos (limite de
+    tamanho e erro de leitura) deixam a varredura incompleta e são registrados.
+    """
+    try:
+        if path.stat().st_size > max_bytes:
+            return f"acima do limite de {max_bytes} bytes"
+        with path.open("rb") as handle:
+            chunk = handle.read(8192)
+    except OSError as exc:
+        return f"erro de leitura ({type(exc).__name__})"
+    if b"\x00" in chunk:
+        return _BINARY_ISSUE
+    return None
+
+
 def is_text_file(path: Path, *, max_bytes: int = DEFAULT_MAX_FILE_BYTES) -> bool:
     """Heurística de conteúdo: binário tem byte nulo e arquivo grande demais fica de fora.
 
     Não depende de extensão, para que qualquer linguagem seja coberta sem manter
     uma lista de sufixos que sempre fica desatualizada.
     """
-    try:
-        if path.stat().st_size > max_bytes:
-            return False
-        with path.open("rb") as handle:
-            chunk = handle.read(8192)
-    except OSError:
-        return False
-    return b"\x00" not in chunk
+    return _text_file_issue(path, max_bytes=max_bytes) is None
 
 
 def detect_languages(files: Iterable[Path]) -> tuple[str, ...]:
@@ -147,6 +160,8 @@ class AnalysisContext:
     python_files: tuple[Path, ...]
     script_files: tuple[Path, ...] = ()
     text_files: tuple[Path, ...] | None = None
+    # Arquivos de texto que ficaram fora da leitura (tamanho ou erro de leitura).
+    omitted_files: tuple[str, ...] = ()
     languages: tuple[str, ...] = ()
     run_tests: bool = False
     allow_network_audit: bool = False
@@ -209,6 +224,7 @@ def collect_context(
     python_files: list[Path] = []
     script_files: list[Path] = []
     text_files: list[Path] = []
+    omitted_files: list[str] = []
     # Todo caminho não excluído conta para a detecção de linguagem, inclusive
     # arquivo grande ou binário: os limites de leitura não escondem a linguagem.
     language_files: list[Path] = []
@@ -229,7 +245,8 @@ def collect_context(
             path = base / filename
             if path.is_symlink() or not path.is_file():
                 continue
-            if is_excluded(path.relative_to(resolved), excludes):
+            relative = path.relative_to(resolved)
+            if is_excluded(relative, excludes):
                 continue
             language_files.append(path)
             if manifest_kind(filename) is not None:
@@ -245,14 +262,19 @@ def collect_context(
             # Declarações de tipo e bundles minificados não são código escrito no
             # projeto, então ficam fora também da varredura de texto.
             generated = path.suffix in SCRIPT_SUFFIXES and not is_script
-            if not generated and is_text_file(path, max_bytes=max_file_bytes):
-                text_files.append(path)
+            if not generated:
+                issue = _text_file_issue(path, max_bytes=max_file_bytes)
+                if issue is None:
+                    text_files.append(path)
+                elif issue != _BINARY_ISSUE:
+                    omitted_files.append(f"{relative.as_posix()}: {issue}")
     ordered_text = tuple(sorted(text_files))
     return AnalysisContext(
         root=resolved,
         python_files=tuple(sorted(python_files)),
         script_files=tuple(sorted(script_files)),
         text_files=ordered_text,
+        omitted_files=tuple(sorted(omitted_files)),
         languages=detect_languages(language_files),
         run_tests=run_tests,
         allow_network_audit=allow_network_audit,

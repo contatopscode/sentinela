@@ -5,7 +5,10 @@ import pytest
 
 from sentinela.gate import (
     actionable_findings,
+    baseline_keys,
     blocking_findings,
+    finding_key,
+    has_omitted_files,
     is_truncated,
     load_baseline,
     snapshot,
@@ -14,15 +17,23 @@ from sentinela.gate import (
 from sentinela.models import Analyzer, Decision, Finding, Report, Severity
 
 
-def _achado(identifier: str, severity: Severity = Severity.HIGH, **extra: str) -> Finding:
+def _achado(
+    identifier: str,
+    severity: Severity = Severity.HIGH,
+    *,
+    title: str = "Achado fictício",
+    evidence: str = "",
+    fingerprint: str = "",
+) -> Finding:
     return Finding(
         id=identifier,
         analyzer=Analyzer.SECURITY,
         rule="regra",
-        title=extra.get("title", "Achado fictício"),
+        title=title,
         file="app.py",
         line=3,
-        evidence=extra.get("evidence", ""),
+        evidence=evidence,
+        fingerprint=fingerprint,
         raw_severity=severity,
     )
 
@@ -49,6 +60,19 @@ def test_detecta_relatorio_truncado() -> None:
     assert is_truncated(truncado)
     assert not is_truncated(Report(summary="Revisão concluída"))
     assert not is_truncated(
+        Report(summary="Revisão concluída", warnings=("Ferramenta opcional ausente: bandit",))
+    )
+
+
+def test_detecta_arquivo_omitido() -> None:
+    omitido = Report(
+        summary="Revisão concluída",
+        warnings=("Arquivo não lido: grande.txt: acima do limite de 1024 bytes",),
+    )
+
+    assert has_omitted_files(omitido)
+    assert not has_omitted_files(Report(summary="Revisão concluída"))
+    assert not has_omitted_files(
         Report(summary="Revisão concluída", warnings=("Ferramenta opcional ausente: bandit",))
     )
 
@@ -97,8 +121,22 @@ def test_limiar_e_inclusivo(severity: Severity, threshold: Severity) -> None:
 def test_baseline_suprime_somente_os_ids_presentes() -> None:
     conhecido, novo, menor = _achado("a"), _achado("b"), _achado("c", Severity.LOW)
     report = _relatorio(conhecido, novo, menor)
+    baseline = baseline_keys(_relatorio(conhecido)) | {("sumiu", "")}
 
-    assert blocking_findings(report, frozenset({"a", "sumiu"}), Severity.HIGH) == [novo]
+    assert blocking_findings(report, baseline, Severity.HIGH) == [novo]
+
+
+def test_baseline_distingue_conteudo_no_mesmo_local() -> None:
+    antigo = _achado("segredo:app.py:1", fingerprint="aaaa")
+    novo = _achado("segredo:app.py:1", fingerprint="bbbb")
+    baseline = baseline_keys(_relatorio(antigo))
+
+    assert blocking_findings(_relatorio(antigo), baseline, Severity.HIGH) == []
+    assert blocking_findings(_relatorio(novo), baseline, Severity.HIGH) == [novo]
+
+
+def test_impressao_digital_padrao_depende_do_conteudo() -> None:
+    assert finding_key(_achado("a", evidence="um")) != finding_key(_achado("a", evidence="dois"))
 
 
 def test_snapshot_e_unico_ordenado_e_sem_texto_do_achado() -> None:
@@ -106,7 +144,7 @@ def test_snapshot_e_unico_ordenado_e_sem_texto_do_achado() -> None:
     report = _relatorio(
         _achado("b", title=marcador, evidence=marcador),
         _achado("a", evidence=marcador),
-        _achado("b", evidence=marcador),
+        _achado("b", title=marcador, evidence=marcador),
         _achado("z"),
         decisions=(_decisao("z", Severity.HIGH, false_positive=True),),
     )
@@ -116,6 +154,7 @@ def test_snapshot_e_unico_ordenado_e_sem_texto_do_achado() -> None:
     assert [entry["id"] for entry in entries] == ["a", "b"]
     assert entries[0] == {
         "id": "a",
+        "fingerprint": finding_key(_achado("a", evidence=marcador))[1],
         "analyzer": "security",
         "rule": "regra",
         "file": "app.py",
@@ -135,7 +174,9 @@ def test_grava_e_le_o_baseline(tmp_path: Path) -> None:
     assert "ação" in text
     assert "MARCADOR" not in text
     assert json.loads(text) == {"version": 1, "findings": snapshot(report)}
-    assert load_baseline(path, max_bytes=len(path.read_bytes())) == frozenset({"regra:ação.py:1"})
+    assert load_baseline(path, max_bytes=len(path.read_bytes())) == frozenset(
+        {finding_key(report.findings[0])}
+    )
 
 
 def test_aceita_chaves_extras_e_ids_repetidos(tmp_path: Path) -> None:
@@ -143,7 +184,7 @@ def test_aceita_chaves_extras_e_ids_repetidos(tmp_path: Path) -> None:
     document = {"version": 1, "futuro": True, "findings": [{"id": "a", "nota": 1}, {"id": "a"}]}
     path.write_text(json.dumps(document), encoding="utf-8")
 
-    assert load_baseline(path, max_bytes=1000) == frozenset({"a"})
+    assert load_baseline(path, max_bytes=1000) == frozenset({("a", "")})
 
 
 @pytest.mark.parametrize(
@@ -164,6 +205,7 @@ def test_aceita_chaves_extras_e_ids_repetidos(tmp_path: Path) -> None:
         (b'{"version": 1, "findings": [{}]}', "id preenchido"),
         (b'{"version": 1, "findings": [{"id": ""}]}', "id preenchido"),
         (b'{"version": 1, "findings": [{"id": 7}]}', "id preenchido"),
+        (b'{"version": 1, "findings": [{"id": "a", "fingerprint": 7}]}', "fingerprint"),
         (b"\xff\xfe", "UTF-8"),
     ],
 )

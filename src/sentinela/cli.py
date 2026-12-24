@@ -11,10 +11,12 @@ from sentinela.classify.router import build_classifier
 from sentinela.collector import collect_context
 from sentinela.config import load_settings
 from sentinela.gate import (
+    BaselineKey,
+    baseline_keys,
     blocking_findings,
+    has_omitted_files,
     is_truncated,
     load_baseline,
-    snapshot,
     write_baseline,
 )
 from sentinela.models import Severity
@@ -140,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
             except OSError as exc:
                 print(f"sentinela: não foi possível gravar o SARIF: {exc}", file=sys.stderr)
                 return 2
-        known_ids: frozenset[str] = frozenset()
+        known: frozenset[BaselineKey] = frozenset()
         baseline = settings.baseline if args.baseline is None else args.baseline
         if args.write_baseline is not None:
             try:
@@ -149,10 +151,10 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"sentinela: não foi possível gravar o baseline: {exc}", file=sys.stderr)
                 return 2
             # O que acabou de ser gravado prevalece sobre um baseline anterior.
-            known_ids = frozenset(str(entry["id"]) for entry in snapshot(report))
+            known = baseline_keys(report)
         elif baseline is not None:
             try:
-                known_ids = load_baseline(Path(baseline), max_bytes=settings.max_file_bytes)
+                known = load_baseline(Path(baseline), max_bytes=settings.max_file_bytes)
             except (OSError, ValueError) as exc:
                 print(f"sentinela: baseline: {exc}", file=sys.stderr)
                 return 2
@@ -161,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.fail_on is not None:
             threshold = None if args.fail_on == "none" else Severity(args.fail_on)
         if threshold is not None:
-            blocking = blocking_findings(report, known_ids, threshold)
+            blocking = blocking_findings(report, known, threshold)
             if blocking:
                 print(
                     f"sentinela: {len(blocking)} achado(s) novo(s) com severidade mínima "
@@ -173,6 +175,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     "sentinela: gate reprovado: o relatório foi truncado por "
                     "SENTINELA_MAX_FINDINGS; aumente o teto para avaliar todos os achados.",
+                    file=sys.stderr,
+                )
+                return 1
+            if has_omitted_files(report):
+                print(
+                    "sentinela: gate reprovado: a varredura não leu todo arquivo de texto "
+                    "(limite SENTINELA_MAX_FILE_BYTES ou erro de leitura); "
+                    "veja os avisos do relatório.",
                     file=sys.stderr,
                 )
                 return 1

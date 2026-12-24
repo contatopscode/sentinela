@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import unquote, urlparse
 
 from sentinela.analyzers.security import mask_secrets
+from sentinela.fingerprint import content_fingerprint
 from sentinela.models import Analyzer, Finding, Severity
 
 _LEVELS: dict[str, Severity] = {
@@ -218,16 +219,23 @@ def parse(
             rule = _rule_for(result, rules)
             rule_id = str(result.get("ruleId") or rule.get("id") or name)
             file, line = _first_location(result, root)
-            title = mask_secrets(_message(result, rule, rule_id))[:200]
+            message = _message(result, rule, rule_id)
+            title = mask_secrets(message)[:200]
+            source = file or f"<{name}>"
             findings.append(
                 Finding(
                     id=f"{name}:{rule_id}:{file}:{line or 0}",
                     analyzer=_analyzer_for(result, rule, analyzer or Analyzer.SECURITY),
                     rule=rule_id,
                     title=title,
-                    file=file or f"<{name}>",
+                    file=source,
                     line=line,
                     evidence="",
+                    # Hash da mensagem antes de mascarar: o título mascarado não
+                    # distingue conteúdo diferente no mesmo local.
+                    fingerprint=content_fingerprint(
+                        "\x00".join((name, rule_id, source, str(line or 0), message))
+                    ),
                     raw_severity=_severity(result, rule),
                 )
             )

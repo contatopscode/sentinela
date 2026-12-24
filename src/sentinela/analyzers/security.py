@@ -11,6 +11,8 @@ from sentinela.analyzers.base import CommandRunner
 from sentinela.analyzers.commands import ToolUnavailableError, run_command
 from sentinela.analyzers.dependencies import audit_dependencies
 from sentinela.collector import AnalysisContext
+from sentinela.fingerprint import content_fingerprint
+from sentinela.guardrails import AVISO_ARQUIVO_OMITIDO
 from sentinela.masking import mask_text
 from sentinela.models import Analyzer, Finding, Severity
 
@@ -228,9 +230,15 @@ class SecurityAnalyzer:
         if files is None:
             files = (*context.python_files, *context.script_files)
         for path in files:
+            relative = path.relative_to(context.root).as_posix()
             try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
+            except OSError as exc:
+                # Lido na coleta mas ilegível agora: a varredura fica incompleta.
+                self.warnings.append(
+                    f"{AVISO_ARQUIVO_OMITIDO}{relative}: erro de leitura na varredura "
+                    f"de segredos ({type(exc).__name__})"
+                )
                 continue
             for number, line in enumerate(lines, start=1):
                 rule = _match_secret(line, path.suffix.lower())
@@ -238,15 +246,18 @@ class SecurityAnalyzer:
                     continue
                 findings.append(
                     Finding(
-                        id=f"{rule}:{path.relative_to(context.root).as_posix()}:{number}",
+                        id=f"{rule}:{relative}:{number}",
                         analyzer=Analyzer.SECURITY,
                         rule=rule,
                         title="Possível segredo embutido no código",
-                        file=path.relative_to(context.root).as_posix(),
+                        file=relative,
                         line=number,
                         # Só o marcador: qualquer resto da linha pode ser pedaço do
                         # valor (ou outro segredo) que o padrão não delimitou.
                         evidence=SECRET_MARKER,
+                        # Hash da linha: trocar o segredo no mesmo local muda a
+                        # identidade do achado, sem guardar o valor em texto.
+                        fingerprint=content_fingerprint(line.strip()),
                         raw_severity=Severity.HIGH,
                     )
                 )
@@ -277,6 +288,7 @@ class SecurityAnalyzer:
                 filename = candidate.relative_to(context.root).as_posix()
             except (ValueError, OSError):
                 filename = Path(filename).name
+            raw_issue = str(item.get("issue_text", "Padrão inseguro"))
             findings.append(
                 Finding(
                     id=f"bandit:{item.get('test_id')}:{filename}:{item.get('line_number')}",
@@ -284,10 +296,17 @@ class SecurityAnalyzer:
                     rule=str(item.get("test_id", "bandit")),
                     # O issue_text do Bandit embute o valor encontrado (ex.:
                     # "Possible hardcoded password: 'valor'"); mascarar antes de virar título.
-                    title=mask_text(str(item.get("issue_text", "Padrão inseguro")))[:200],
+                    title=mask_text(raw_issue)[:200],
                     file=filename,
                     line=item.get("line_number"),
                     evidence="[conteúdo de código omitido]",
+                    # Hash do texto bruto: o título mascarado não distingue um
+                    # segredo substituído no mesmo local.
+                    fingerprint=content_fingerprint(
+                        "\x00".join(
+                            (str(item.get("test_id")), raw_issue, str(item.get("code", "")))
+                        )
+                    ),
                     raw_severity=severity,
                 )
             )
