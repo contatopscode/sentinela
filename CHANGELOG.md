@@ -16,11 +16,12 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - Integração com o code scanning do GitHub: inputs `upload-sarif` e `exclude` e output `sarif-file` na Action, além de um workflow que revisa o próprio repositório.
 - Opção `--sarif-output` para gravar o SARIF junto com o relatório principal.
 - Coletor agnóstico de linguagem: a varredura de segredos passa a olhar qualquer arquivo de texto (binários, declarações `.d.ts` e `*.min.*` ficam fora), com teto por arquivo em `SENTINELA_MAX_FILE_BYTES`; o contexto registra as linguagens detectadas.
-- Regras `credential-literal` e `sql-credential`: detectam segredo em forma literal sem aspas (`CHAVE=valor` em `.env`, `chave: valor` em YAML/INI) e em SQL (`PASSWORD 'valor'`). Referências (`${VAR}`, `os.environ`), placeholders conhecidos e valores sem número ficam de fora para não gerar ruído. Quatro casos novos no eval (29 no total).
+- Regras `credential-literal` e `sql-credential`: detectam segredo em forma literal sem aspas (`CHAVE=valor` em `.env`, `chave: valor` em YAML/INI) e em SQL (`PASSWORD 'valor'`). Referências (`${VAR}`, `$VAR`, `os.environ`, `process.env.X`), placeholders conhecidos (como `dev-`, `test-`, `changeme`, `sample`) e caminhos ficam de fora para não gerar ruído; o valor não precisa ter número. Em código-fonte e Markdown, valor sem aspas só conta se tiver número, e nome de campo entre aspas (`"refresh_token"`) é ignorado. Quatro casos novos no eval (29 no total).
 - Agregador de SARIF 2.1.0: `--sarif-input ARQUIVO` agrega um SARIF de qualquer ferramenta e `--tool NOME` (opt-in, registro com `semgrep` e `trivy`) executa ferramentas que o emitem. Mensagens externas passam por mascaramento de texto livre (inclusive identificadores compostos como `DB_PASSWORD` e valores sem aspas), e falha de ferramenta ou SARIF ilegível vira aviso. As ferramentas de `--tool` recebem as exclusões do coletor (caracteres de glob escapados; entrada que não pode ser repassada com segurança gera aviso no relatório), só o código de saída 0 é aceito, URIs relativas ficam contidas na raiz e `security-severity` inválido é ignorado.
 
 ### Alterado
 
+- A evidência dos achados de segredo da varredura local passa a ser só o marcador `[SEGREDO:mascarado]`: o resto da linha podia carregar pedaço do valor para o relatório e para o classificador.
 - O coletor poda os diretórios excluídos antes de descer neles, em vez de listar tudo e filtrar depois, o que acelera repositórios com `node_modules`.
 - SARIF passa a incluir `$schema`, versão da ferramenta, descrições e ajuda das regras, `ruleIndex`, tags e `security-severity` nas regras de segurança. Achados sem arquivo viram notificações da execução, e achados de arquivo inteiro apontam para a linha 1.
 
