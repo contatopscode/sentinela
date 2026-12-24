@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
 
 from sentinela.analyzers.security import SecurityAnalyzer
+from sentinela.classify.openai_classifier import DecisionBatch, OpenAIClassifier
 from sentinela.collector import AnalysisContext
 from sentinela.models import Analyzer, Decision, Report, Severity
 from sentinela.report import json_out, markdown, sarif
@@ -130,3 +135,50 @@ def test_achado_de_segredo_continua_sendo_reportado(tmp_path: Path) -> None:
     assert finding.analyzer is Analyzer.SECURITY
     assert finding.raw_severity is Severity.HIGH
     assert finding.file == "app.py"
+
+
+@pytest.mark.parametrize(
+    ("name", "line", "pieces"),
+    [
+        ("prod.env", "DB_PASSWORD=abcdefgh1234_xyz9876", ("abcdefgh1234", "xyz9876")),
+        ("prod.env", "DB_PASSWORD=abcdefgh1234!xyz9876", ("abcdefgh1234", "xyz9876")),
+        ("prod.env", "DB_PASSWORD=abcdefgh1234;xyz9876", ("abcdefgh1234", "xyz9876")),
+        ("s.sql", "CREATE USER a PASSWORD 'abcdefgh1234_xyz9876';", ("abcdefgh1234", "xyz9876")),
+        ("app.py", "password = 'abcdefgh1234\"xyz9876'", ("abcdefgh1234", "xyz9876")),
+        ("app.py", 'password = "abcdefgh1234" + "xyz9876"', ("abcdefgh1234", "xyz9876")),
+    ],
+)
+def test_no_piece_of_the_value_leaves_the_analyzer(
+    tmp_path: Path, name: str, line: str, pieces: tuple[str, ...]
+) -> None:
+    source = tmp_path / name
+    source.write_text(line + "\n", encoding="utf-8")
+    context = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    (finding,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(context)
+    report = Report(
+        summary="Revisão concluída",
+        findings=(finding,),
+        decisions=(Decision(finding_id=finding.id, severity=Severity.HIGH, confidence=1.0),),
+    )
+    safe_id = f"finding-0-{hashlib.sha256(finding.id.encode()).hexdigest()[:16]}"
+    requests: list[dict[str, object]] = []
+
+    def parse(**kwargs: object) -> object:
+        requests.append(kwargs)
+        decision = Decision(finding_id=safe_id, severity=Severity.HIGH, confidence=1.0)
+        return SimpleNamespace(output_parsed=DecisionBatch(decisions=[decision]), usage=None)
+
+    client = SimpleNamespace(responses=SimpleNamespace(parse=parse))
+    OpenAIClassifier(model="configured-model", client=client).classify([finding])
+
+    outputs = {
+        "achado": finding.model_dump_json(),
+        "markdown": markdown.render(report, show_false_positives=True),
+        "json": json_out.render(report),
+        "sarif": sarif.render(report),
+        "classificador": str(requests[0]["input"]),
+    }
+
+    for channel, output in outputs.items():
+        for piece in pieces:
+            assert piece not in output, f"trecho do segredo vazou em {channel}"

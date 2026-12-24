@@ -81,7 +81,97 @@ def test_access_key_inside_a_longer_name_is_found(tmp_path: Path) -> None:
         "NATIVVE_OWNER_PASSWORD=dev-owner-password",
         "POSTGRES_PASSWORD: ci-superuser-password",
         "// o agente usa (token 'outbound-with-basis') na conversa",
+        "API_KEY=$API_KEY_FROM_VAULT",
+        "password: ${{ secrets.DB_PASSWORD }}",
+        "password: process.env.DB_PASSWORD",
+        "secret: os.environ['APP_SECRET']",
+        "token: settings.auth.token",
+        "password: <informe-a-senha>",
+        "password: {{ .Values.dbPassword }}",
+        "PASSWORD=************",
+        "secret: /run/secrets/app/value",
+        'docker run -v "$PWD:/workspace:ro" image',
+        "PASSWORD=local-development-only",
+        "TOKEN=test-token-for-pipeline",
+        "API_KEY=sample-key-goes-here",
+        "PASSWORD=fixture-password-value",
+        "PASSWORD=demo_password_value",
+        "PASSWORD=dummy-password-value",
+        "PASSWORD=sua-senha-aqui",
+        "PASSWORD=replace-this-value",
     ],
 )
 def test_references_and_placeholders_do_not_fire(tmp_path: Path, line: str) -> None:
     assert _scan(tmp_path, "app.env", line + "\n") == []
+
+
+@pytest.mark.parametrize("value", ["abcdefghijklmnop", "supersecretpassword"])
+@pytest.mark.parametrize(
+    ("name", "template"),
+    [
+        ("prod.env", "DB_PASSWORD={}\n"),
+        (".env", 'DB_PASSWORD="{}"\n'),
+        ("config.yml", "password: {}\n"),
+        ("Dockerfile", "ENV DB_PASSWORD={}\n"),
+    ],
+)
+def test_literal_without_digit_is_a_finding(
+    tmp_path: Path, name: str, template: str, value: str
+) -> None:
+    findings = _scan(tmp_path, name, template.format(value))
+
+    assert [item.rule for item in findings] == ["credential-literal"]
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["uma-senha-bem-comprida", "my_long_passphrase", "abc_defghijklmnop", "!Zq.kkmv#rtyuiop"],
+)
+def test_quoted_and_compound_literals_are_findings(tmp_path: Path, value: str) -> None:
+    findings = _scan(tmp_path, "prod.env", f'DB_PASSWORD="{value}"\n')
+
+    assert [item.rule for item in findings] == ["credential-literal"]
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("schema.sql", "abcdefghijklmnop"),
+        ("schema.sql", "uma senha bem comprida"),
+        ("migration.py", "uma-senha-bem-comprida"),
+    ],
+)
+def test_sql_literal_without_digit_is_a_finding(tmp_path: Path, name: str, value: str) -> None:
+    findings = _scan(tmp_path, name, f"CREATE USER app WITH PASSWORD '{value}';\n")
+
+    assert [item.rule for item in findings] == ["sql-credential"]
+
+
+@pytest.mark.parametrize(
+    "value", ["${DB_PASSWORD}", "$DB_PASSWORD_VALUE", "<sua senha aqui>", "dev-owner-password"]
+)
+def test_sql_references_and_placeholders_do_not_fire(tmp_path: Path, value: str) -> None:
+    assert _scan(tmp_path, "schema.sql", f"CREATE USER app PASSWORD '{value}';\n") == []
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("app.ts", "const form = { password: passwordSchema };"),
+        ("app.ts", "interface Login { token: AuthenticationToken }"),
+        ("app.ts", 'const grant = { token: "refresh_token" };'),
+        ("app.tsx", 'const field = { token: "confirmPassword" };'),
+        ("app.py", "token = cancellation_token_source"),
+        ("app.py", "secret = load_secret_from_vault()"),
+        ("app.py", "error = \"password 'must have twelve characters'\""),
+        ("README.md", "token: preencha-este-campo-depois"),
+    ],
+)
+def test_identifiers_and_prose_in_code_do_not_fire(tmp_path: Path, name: str, line: str) -> None:
+    assert _scan(tmp_path, name, line + "\n") == []
+
+
+def test_quoted_literal_without_digit_in_code_is_a_finding(tmp_path: Path) -> None:
+    findings = _scan(tmp_path, "app.ts", 'const cfg = { token: "uma-senha-bem-comprida" };\n')
+
+    assert [item.rule for item in findings] == ["credential-literal"]
