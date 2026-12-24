@@ -59,7 +59,12 @@ class AnalysisContext:
 
 
 def is_excluded(relative: Path, excludes: tuple[str, ...]) -> bool:
-    """Compara só o caminho relativo à raiz; nomes simples valem em qualquer nível."""
+    """Compara só o caminho relativo à raiz; nomes simples valem em qualquer nível.
+
+    Um nome simples casa com qualquer parte do caminho, inclusive o nome do
+    próprio arquivo: excluir "setup.py" precisa tirar o arquivo, e não só a
+    pasta que o contém. Um caminho com "/" é ancorado na raiz.
+    """
     parts = relative.parts
     for entry in excludes:
         wanted = tuple(part for part in entry.strip("/").split("/") if part)
@@ -67,7 +72,7 @@ def is_excluded(relative: Path, excludes: tuple[str, ...]) -> bool:
             continue
         size = len(wanted)
         if size == 1:
-            if wanted[0] in parts[:-1]:
+            if wanted[0] in parts:
                 return True
         elif parts[:size] == wanted:
             return True

@@ -84,6 +84,16 @@ class CachingClassifier:
                     self._put(keys[decision.finding_id], decision)
         return [decisions.get(finding.id, _unclassified(finding)) for finding in findings]
 
+    def pending(self, findings: list[Finding]) -> int:
+        """Quantos achados exigiriam uma chamada real, ou seja, não estão no cache."""
+        if not self.enabled:
+            return len(findings)
+        pendentes = 0
+        for finding in findings:
+            if self._get(self._key(finding)) is None:
+                pendentes += 1
+        return pendentes
+
     def _key(self, finding: Finding) -> str:
         masked = mask_finding(finding)
         payload = masked.model_dump(mode="json", exclude={"id"})

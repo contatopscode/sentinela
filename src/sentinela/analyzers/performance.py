@@ -97,13 +97,19 @@ def _radon_command(context: AnalysisContext) -> list[str]:
     que o coletor usa; sem elas o Radon varre node_modules, .git e venvs e
     reporta achados em arquivos que o resto do Sentinela já considera fora.
     """
-    command = ["radon", "cc", "-j", "-n", "C"]
     nomes = [entry.strip("/") for entry in context.excludes if "/" not in entry]
     caminhos = [entry.strip("/") for entry in context.excludes if "/" in entry]
+    globs = [f"{caminho}/*" for caminho in caminhos]
+    for nome in nomes:
+        # O Radon só guarda um -i e um -e, cada um com lista separada por
+        # vírgula: os nomes de arquivo entram como "nome" e "*/nome".
+        globs.append(nome)
+        globs.append(f"*/{nome}")
+    command = ["radon", "cc", "-j", "-n", "C"]
     if nomes:
         command.extend(["-i", ",".join(nomes)])
-    for caminho in caminhos:
-        command.extend(["-e", f"{caminho}/*"])
+    if globs:
+        command.extend(["-e", ",".join(globs)])
     command.append(".")
     return command
 

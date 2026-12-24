@@ -47,7 +47,9 @@ class BudgetedClassifier:
         decisions: dict[str, Decision] = {}
         for start in range(0, len(findings), self.max_findings_per_call):
             batch = findings[start : start + self.max_findings_per_call]
-            estimated = self._estimate_batch_cost(batch)
+            # Um lote inteiro servido do cache não custa dinheiro: reservar por ele
+            # faria o teto cortar trabalho que ninguém paga.
+            estimated = self._estimate_batch_cost(batch) if self._pending(batch) else Decimal(0)
             if self._reserved_cost_usd + estimated > self.max_cost_usd:
                 break
             miss_counter_available = hasattr(self.classifier, "misses")
@@ -71,9 +73,18 @@ class BudgetedClassifier:
                     self._actual_cost(input_delta, output_delta) if observed_tokens else estimated
                 )
                 self.estimated_cost_usd += batch_cost
-            self._reserved_cost_usd += estimated
+                # Só um lote que saiu do cache reserva orçamento: um lote inteiro
+                # servido do cache não gasta dinheiro e não pode consumir o teto.
+                self._reserved_cost_usd += estimated
 
         return [decisions.get(finding.id, _unclassified(finding)) for finding in findings]
+
+    def _pending(self, findings: list[Finding]) -> int:
+        """Achados do lote que ainda exigiriam uma chamada ao provedor."""
+        pending = getattr(self.classifier, "pending", None)
+        if callable(pending):
+            return int(pending(findings))
+        return len(findings)
 
     def _estimate_batch_cost(self, findings: list[Finding]) -> Decimal:
         safe = [mask_finding(item, self.max_evidence_chars) for item in findings]

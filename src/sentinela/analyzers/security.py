@@ -139,11 +139,24 @@ class SecurityAnalyzer:
 
 
 def _bandit_command(context: AnalysisContext) -> list[str]:
-    patterns = [
-        f"./{entry.strip('/')}" if "/" in entry.strip("/") else f"*/{entry.strip('/')}/*"
-        for entry in context.excludes
-        if entry.strip("/")
-    ]
+    """Repasse ao Bandit as mesmas exclusões que o coletor aplica.
+
+    O Bandit casa o padrão contra o caminho relativo ao alvo. Um nome simples
+    precisa de dois padrões: "*/nome" para o arquivo com esse nome, em qualquer
+    nível, e "*/nome/*" para o conteúdo de um diretório com esse nome. Um
+    caminho com "/" é ancorado na raiz.
+    """
+    patterns: list[str] = []
+    for entry in context.excludes:
+        cleaned = entry.strip("/")
+        if not cleaned:
+            continue
+        if "/" in cleaned:
+            patterns.append(f"./{cleaned}")
+            patterns.append(f"./{cleaned}/*")
+        else:
+            patterns.append(f"*/{cleaned}")
+            patterns.append(f"*/{cleaned}/*")
     return ["bandit", "-f", "json", "-r", "-q", "-x", ",".join(patterns), "."]
 
 

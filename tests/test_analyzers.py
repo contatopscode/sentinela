@@ -127,11 +127,13 @@ def test_radon_receives_the_same_exclusions_as_the_collector(tmp_path: Path) -> 
     command = _radon_command(context)
 
     assert command[:4] == ["radon", "cc", "-j", "-n"]
-    assert "-i" in command
-    ignore = command[command.index("-i") + 1]
-    assert "node_modules" in ignore.split(",")
-    assert ".git" in ignore.split(",")
-    assert command[command.index("-e") + 1] == ".claude/worktrees/*"
+    ignore = command[command.index("-i") + 1].split(",")
+    assert "node_modules" in ignore
+    assert ".git" in ignore
+    globs = command[command.index("-e") + 1].split(",")
+    assert ".claude/worktrees/*" in globs
+    assert "node_modules" in globs
+    assert "*/node_modules" in globs
     assert command[-1] == "."
 
 

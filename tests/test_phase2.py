@@ -252,6 +252,52 @@ def test_budget_tracks_usage_from_a_successful_call() -> None:
     assert budgeted.estimated_cost_usd == Decimal("0.0014")
 
 
+def test_budget_does_not_spend_on_cache_hits(tmp_path: Path) -> None:
+    """Lote servido do cache não consome orçamento: ele não custa dinheiro."""
+
+    class Inner:
+        name = "inner"
+        model = "configured-model"
+        input_tokens = 0
+        output_tokens = 0
+
+        def classify(self, findings: list[Finding]) -> list[Decision]:
+            self.input_tokens += 100
+            self.output_tokens += 20
+            return [
+                Decision(finding_id=item.id, severity=item.raw_severity, confidence=1)
+                for item in findings
+            ]
+
+    def novo_orcamento(inner: Inner, teto: Decimal) -> BudgetedClassifier:
+        return BudgetedClassifier(
+            CachingClassifier(inner, tmp_path / "cache.sqlite3"),
+            max_cost_usd=teto,
+            input_cost_per_1k_usd=Decimal(1),
+            output_cost_per_1k_usd=Decimal(1),
+            max_findings_per_call=1,
+            max_evidence_chars=1000,
+            max_output_tokens=2000,
+        )
+
+    achados = [_finding("one", evidence="primeiro"), _finding("two", evidence="segundo")]
+
+    # Primeira passada: orçamento folgado, popula o cache e paga por tudo.
+    primeira = novo_orcamento(Inner(), Decimal(100))
+    decisoes_primeira = primeira.classify(achados)
+
+    assert all(item.classified for item in decisoes_primeira)
+    assert primeira.estimated_cost_usd > 0
+
+    # Segunda passada: orçamento menor que o custo de um lote. Não há o que
+    # pagar, porque tudo vem do cache; nada pode ficar sem classificação.
+    segunda = novo_orcamento(Inner(), Decimal("0.001"))
+    decisoes_segunda = segunda.classify(achados)
+
+    assert all(item.classified for item in decisoes_segunda)
+    assert segunda.estimated_cost_usd == Decimal(0)
+
+
 def test_finding_cap_reports_omitted_count() -> None:
     kept, warning = cap_findings([_finding("one"), _finding("two")], 1)
 
