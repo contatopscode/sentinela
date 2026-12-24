@@ -70,6 +70,18 @@ def test_markdown_with_only_false_positives_has_no_severity_table() -> None:
     assert "| Severidade |" not in output
 
 
+def test_markdown_lists_suggestions_before_warnings() -> None:
+    report = Report(summary="s", suggestions=("Use a ferramenta X.",), warnings=("aviso",))
+
+    output = render_markdown(report)
+
+    assert "## Sugestões\n\n- Use a ferramenta X.\n\n## Avisos" in output
+
+
+def test_markdown_omits_the_suggestions_section_when_empty() -> None:
+    assert "## Sugestões" not in render_markdown(_report())
+
+
 def test_cli_wires_show_false_positives_flag(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

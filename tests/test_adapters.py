@@ -7,11 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from sentinela.adapters.tools import ADAPTERS, ToolAdapter, run_adapter
-from sentinela.collector import DEFAULT_EXCLUDES, AnalysisContext
+from sentinela.adapters.tools import ADAPTERS, ToolAdapter, run_adapter, tool_suggestions
+from sentinela.analyzers.commands import find_executable, run_command
+from sentinela.collector import DEFAULT_EXCLUDES, AnalysisContext, collect_context
 from sentinela.config import load_settings
 from sentinela.models import Analyzer
 from sentinela.orchestrator import review
+
+RUFF_SUGGESTION = "Ferramenta externa sugerida para python: ruff (ative com --tool ruff)."
 
 
 def _sarif(rule_id: str = "js/no-eval") -> str:
@@ -53,7 +56,7 @@ def _context(tmp_path: Path, **overrides: object) -> AnalysisContext:
 
 
 def test_registry_only_has_verified_sarif_flags(tmp_path: Path) -> None:
-    assert set(ADAPTERS) == {"semgrep", "trivy"}
+    assert set(ADAPTERS) == {"semgrep", "trivy", "ruff"}
     assert "--sarif" in ADAPTERS["semgrep"].command(tmp_path)
     assert "--config" in ADAPTERS["semgrep"].args
     assert ADAPTERS["trivy"].command(tmp_path)[1:3] == ["fs", "--format"]
@@ -67,6 +70,86 @@ def test_adapter_applies_to_any_repository_by_default() -> None:
     scoped = ToolAdapter(name="y", executable="y", analyzer=Analyzer.SECURITY, languages=("go",))
     assert scoped.applies_to(("go", "python"))
     assert not scoped.applies_to(("python",))
+
+
+def test_ruff_adapter_is_registered_for_python() -> None:
+    adapter = ADAPTERS["ruff"]
+
+    assert adapter.args == (
+        "check",
+        "--no-cache",
+        "--no-fix",
+        "--no-fix-only",
+        "--exit-zero",
+        "--output-format",
+        "sarif",
+        "--force-exclude",
+    )
+    assert adapter.languages == ("python",)
+    assert adapter.analyzer is Analyzer.QA
+
+
+@pytest.mark.parametrize(
+    ("languages", "expected"),
+    [((), True), (("python",), True), (("javascript", "typescript"), False)],
+)
+def test_scoped_adapter_only_refuses_known_other_languages(
+    languages: tuple[str, ...], expected: bool
+) -> None:
+    assert ADAPTERS["ruff"].applies_to(languages) is expected
+
+
+@pytest.mark.parametrize(
+    ("languages", "enabled", "expected"),
+    [
+        (("python",), (), (RUFF_SUGGESTION,)),
+        (("python", "javascript"), (), (RUFF_SUGGESTION,)),
+        (("javascript",), (), ()),
+        ((), (), ()),
+        (("python",), ("ruff",), ()),
+    ],
+)
+def test_tool_suggestions(
+    languages: tuple[str, ...], enabled: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    assert tool_suggestions(languages, enabled) == expected
+
+
+def test_tool_suggestions_are_ordered_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    extra = ToolAdapter(name="aaa", executable="aaa", analyzer=Analyzer.QA, languages=("python",))
+    monkeypatch.setitem(ADAPTERS, "aaa", extra)
+
+    assert tool_suggestions(("python",)) == (
+        "Ferramenta externa sugerida para python: aaa (ative com --tool aaa).",
+        RUFF_SUGGESTION,
+    )
+
+
+def test_ruff_receives_the_exclusions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sentinela.adapters.tools._WINDOWS", False)
+    adapter = ADAPTERS["ruff"]
+    excludes = ("node_modules", "src/gerado/", "*.log", "a?b", "app/[id]", "{c}", "x\ny", "d,e")
+
+    command = adapter.command(tmp_path, excludes)
+
+    assert [item for item in command if item.startswith("--extend-exclude=")] == [
+        "--extend-exclude=node_modules",
+        "--extend-exclude=src/gerado",
+        r"--extend-exclude=\*.log",
+        r"--extend-exclude=a\?b",
+        r"--extend-exclude=app/\[id\]",
+        r"--extend-exclude=\{c\}",
+    ]
+    assert adapter.unforwarded_excludes(excludes) == ["x\ny", "d,e"]
+    assert command[-1] == str(tmp_path)
+
+
+def test_ruff_does_not_rely_on_escapes_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sentinela.adapters.tools._WINDOWS", True)
+    excludes = ("app/[id]", "docs")
+
+    assert ADAPTERS["ruff"].unforwarded_excludes(excludes) == ["app/[id]"]
+    assert "--extend-exclude=docs" in ADAPTERS["ruff"].command(Path("."), excludes)
 
 
 def test_run_adapter_converts_the_tool_output(tmp_path: Path) -> None:
@@ -262,3 +345,107 @@ def test_undocumented_exit_code_discards_valid_sarif(
 
     assert report.findings == ()
     assert report.warnings == (f"Ferramenta {name} falhou: RuntimeError",)
+
+
+def test_review_suggests_tools_for_the_detected_language(tmp_path: Path) -> None:
+    report = review(_context(tmp_path, languages=("python",)))
+
+    assert report.suggestions == (RUFF_SUGGESTION,)
+    assert report.warnings == ()
+
+
+@pytest.mark.parametrize("languages", [("python",), ()])
+def test_enabled_scoped_tool_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, languages: tuple[str, ...]
+) -> None:
+    calls: list[list[str]] = []
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        calls.append(command)
+        return 0, _sarif("F401"), ""
+
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.run_command", runner)
+
+    report = review(_context(tmp_path, languages=languages, enabled_tools=("ruff",)))
+
+    assert [item.rule for item in report.findings] == ["F401"]
+    assert report.suggestions == ()
+    assert report.warnings == ()
+    assert calls[0][calls[0].index("--output-format") + 1] == "sarif"
+
+
+def test_tool_for_another_language_is_skipped_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        pytest.fail("a ferramenta não deveria rodar")
+
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.run_command", runner)
+
+    report = review(
+        _context(tmp_path, languages=("javascript", "typescript"), enabled_tools=("ruff",))
+    )
+
+    assert report.suggestions == ()
+    assert report.warnings == (
+        "Ferramenta ruff ignorada: o repositório não tem arquivos de python.",
+    )
+
+
+needs_ruff = pytest.mark.skipif(find_executable("ruff") is None, reason="ruff não instalado")
+
+
+@needs_ruff
+def test_real_ruff_reports_findings_without_writing_cache(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("import os\n", encoding="utf-8")
+    (tmp_path / "excluido").mkdir()
+    (tmp_path / "excluido" / "gen.py").write_text("import sys\n", encoding="utf-8")
+    context = _context(
+        tmp_path,
+        languages=("python",),
+        enabled_tools=("ruff",),
+        excludes=(*DEFAULT_EXCLUDES, "excluido"),
+    )
+
+    report = review(context)
+    _, raw, _ = run_command(ADAPTERS["ruff"].command(tmp_path, context.excludes), context)
+
+    assert [(item.rule, item.file) for item in report.findings] == [("F401", "app.py")]
+    assert report.findings[0].analyzer is Analyzer.QA
+    assert report.warnings == ()
+    # O relatório também filtra excluídos; a saída crua prova que o Ruff nem os leu.
+    assert "gen.py" not in raw
+    assert not (tmp_path / ".ruff_cache").exists()
+
+
+@needs_ruff
+def test_oversized_python_file_still_counts_as_python(tmp_path: Path) -> None:
+    (tmp_path / "app.py").write_text("import os\n\n" + "x = 1\n" * 64, encoding="utf-8")
+    (tmp_path / "README.md").write_text("# projeto\n", encoding="utf-8")
+
+    context = collect_context(
+        tmp_path,
+        enabled_analyzers=(),
+        enabled_tools=("ruff",),
+        max_file_bytes=64,
+    )
+    report = review(context)
+
+    assert {path.name for path in context.text_files} == {"README.md"}
+    assert set(context.languages) == {"python", "markdown"}
+    assert [(item.rule, item.file) for item in report.findings] == [("F401", "app.py")]
+    assert not any("ignorada" in warning for warning in report.warnings)
+
+
+@needs_ruff
+@pytest.mark.parametrize("setting", ["fix = true", "fix-only = true"])
+def test_real_ruff_never_rewrites_the_target(tmp_path: Path, setting: str) -> None:
+    (tmp_path / "pyproject.toml").write_text(f"[tool.ruff]\n{setting}\n", encoding="utf-8")
+    (tmp_path / "app.py").write_text("import os\n", encoding="utf-8")
+
+    report = review(_context(tmp_path, languages=("python",), enabled_tools=("ruff",)))
+
+    assert (tmp_path / "app.py").read_text(encoding="utf-8") == "import os\n"
+    assert [item.rule for item in report.findings] == ["F401"]

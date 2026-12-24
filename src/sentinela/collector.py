@@ -205,6 +205,9 @@ def collect_context(
     python_files: list[Path] = []
     script_files: list[Path] = []
     text_files: list[Path] = []
+    # Todo caminho não excluído conta para a detecção de linguagem, inclusive
+    # arquivo grande ou binário: os limites de leitura não escondem a linguagem.
+    language_files: list[Path] = []
     for directory, dirnames, filenames in os.walk(resolved):
         base = Path(directory)
         relative_dir = base.relative_to(resolved)
@@ -221,6 +224,7 @@ def collect_context(
                 continue
             if is_excluded(path.relative_to(resolved), excludes):
                 continue
+            language_files.append(path)
             is_python = path.suffix == ".py"
             is_script = is_script_source(path)
             if is_python:
@@ -238,7 +242,7 @@ def collect_context(
         python_files=tuple(sorted(python_files)),
         script_files=tuple(sorted(script_files)),
         text_files=ordered_text,
-        languages=detect_languages(ordered_text),
+        languages=detect_languages(language_files),
         run_tests=run_tests,
         allow_network_audit=allow_network_audit,
         enabled_analyzers=enabled_analyzers,

@@ -69,6 +69,26 @@ def test_languages_are_detected_by_frequency(tmp_path: Path) -> None:
     assert detect_languages([]) == ()
 
 
+@pytest.mark.parametrize(
+    ("name", "content", "max_bytes"),
+    [
+        ("app.py", b"import os\n", 8),
+        ("blob.py", b"\x00import os\n", 1_000_000),
+    ],
+)
+def test_languages_do_not_depend_on_text_limits(
+    tmp_path: Path, name: str, content: bytes, max_bytes: int
+) -> None:
+    (tmp_path / name).write_bytes(content)
+    # Conteúdo curto o bastante para caber no limite mesmo com CRLF do Windows.
+    _write(tmp_path, "notas.md", "# n\n")
+
+    context = collect_context(tmp_path, max_file_bytes=max_bytes)
+
+    assert {path.name for path in context.text_files} == {"notas.md"}
+    assert set(context.languages) == {"python", "markdown"}
+
+
 def test_secret_scan_reaches_files_outside_python_and_javascript(tmp_path: Path) -> None:
     _write(tmp_path, "db/002.sql", "SET password = 'senha-de-producao-123';\n")
 

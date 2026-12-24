@@ -112,12 +112,16 @@ Missing external tools do not stop other analyzers; the report includes warnings
 
 Sentinela aggregates results from tools that emit SARIF 2.1.0 instead of reimplementing rules per language. Two inputs:
 
-- `--tool NAME` (repeatable) or `SENTINELA_TOOLS`, running a tool from the registry: `semgrep` and `trivy`. This is opt-in because those tools download rules or databases from the network and must be installed.
+- `--tool NAME` (repeatable) or `SENTINELA_TOOLS`, running a tool from the registry: `semgrep`, `trivy` and `ruff` (Python). This is opt-in: the tools must be installed, and Semgrep and Trivy download rules or databases from the network.
 - `--sarif-input FILE` (repeatable) or `SENTINELA_SARIF_INPUT`, aggregating an already generated SARIF file from any other tool.
 
 Each result becomes a finding with tool, rule, file, line and severity; accepted suppressions are dropped. When the rule declares no analyzer, tags define the area (security, performance or quality). The message goes through masking before becoming a title and the evidence stays empty; masking recognizes composite identifiers (`DB_PASSWORD`, `AWS_SECRET_ACCESS_KEY`) and unquoted values, preferring to over-mask rather than leak. Relative URIs are normalized, and one pointing outside the root keeps only the file name. A missing tool, an unreadable SARIF or an exit code other than 0 becomes a warning without failing the rest of the review; on a failure code the tool output is discarded.
 
-Exclusions (`--exclude` and `SENTINELA_EXCLUDE`) are passed to the `--tool` tools (`--exclude` for Semgrep; `--skip-dirs` and `--skip-files` for Trivy) and also filter their findings. Glob special characters are passed escaped with `\`, so they match literally. When an entry cannot be passed safely (`[` for Semgrep; a comma or double quote for Trivy, and on Windows any entry needing an escape), the report carries a warning: the tool may read that path, although its findings are still filtered out. `--sarif-input` files are aggregated as generated.
+Adapters that declare a language (currently `ruff`) only run when it is detected from file extensions; if an enabled tool does not apply, the report says so in a warning. When no language is detected at all, the requested tool runs anyway. When a tool matches a detected language and is not enabled, the report suggests it with the `--tool` command: in `suggestions` in JSON and in the "Sugestões" section in Markdown.
+
+`ruff` uses the reviewed repository's own configuration, but runs with `--no-cache`, `--no-fix` and `--no-fix-only`: it writes no `.ruff_cache` and applies no fixes, even if that configuration asks for them.
+
+Exclusions (`--exclude` and `SENTINELA_EXCLUDE`) are passed to the `--tool` tools (`--exclude` for Semgrep; `--skip-dirs` and `--skip-files` for Trivy; one `--extend-exclude` per entry for Ruff) and also filter their findings. Glob special characters are passed escaped with `\`, so they match literally. When an entry cannot be passed safely (`[` for Semgrep; a comma or double quote for Trivy; a comma for Ruff; and, on Windows, any entry needing an escape for Trivy or Ruff), the report carries a warning: the tool may read that path, although its findings are still filtered out. `--sarif-input` files are aggregated as generated.
 
 Text files larger than `SENTINELA_MAX_FILE_BYTES` (default 1 MiB) and binary files are skipped by the secret scan.
 

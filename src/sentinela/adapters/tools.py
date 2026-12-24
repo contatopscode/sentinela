@@ -22,14 +22,18 @@ CommandRunner = Callable[[list[str], AnalysisContext], tuple[int, str, str]]
 ExcludeArgs = Callable[[str], list[str] | None]
 
 # O coletor compara as exclusões literalmente: o que é especial para o glob da
-# ferramenta leva "\", escape previsto no gitignore (Semgrep) e no doublestar (Trivy).
+# ferramenta leva "\", escape previsto no gitignore (Semgrep), no doublestar (Trivy)
+# e no glob do Ruff.
 _SEMGREP_SPECIAL = re.compile(r"[*?\\]|^[!#]")
 _TRIVY_SPECIAL = re.compile(r"[*?\[\]{}\\]")
+_RUFF_SPECIAL = re.compile(r"[*?\[\]{}\\]")
 # O Semgrep não suporta padrões com colchetes e os descarta sem erro.
 _SEMGREP_UNSAFE = frozenset("[\r\n")
 # As flags de lista do Trivy leem o valor como CSV.
 _TRIVY_UNSAFE = frozenset(',"\r\n')
-# No Windows o Trivy converte "\" em "/", o que desfaz o escape.
+# O Ruff divide o valor nas vírgulas: "a,b" excluiria "a" e "b".
+_RUFF_UNSAFE = frozenset(",\r\n")
+# No Windows o Trivy converte "\" em "/", o que desfaz o escape; no Ruff ele não foi verificado.
 _WINDOWS = os.name == "nt"
 
 
@@ -50,6 +54,16 @@ def _trivy_excludes(entry: str) -> list[str] | None:
         return None
     patterns = (pattern,) if "/" in entry else (pattern, f"**/{pattern}")
     return [f"{flag}={item}" for item in patterns for flag in ("--skip-dirs", "--skip-files")]
+
+
+def _ruff_excludes(entry: str) -> list[str] | None:
+    """Glob relativo à raiz: nome simples vale em qualquer nível, "a/b" é ancorado."""
+    if _RUFF_UNSAFE.intersection(entry):
+        return None
+    pattern = _RUFF_SPECIAL.sub(r"\\\g<0>", entry)
+    if _WINDOWS and pattern != entry:
+        return None
+    return [f"--extend-exclude={pattern}"]
 
 
 def _entries(excludes: tuple[str, ...]) -> list[str]:
@@ -83,8 +97,15 @@ class ToolAdapter:
         return self.exclude_args(entry) if self.exclude_args else None
 
     def applies_to(self, languages: tuple[str, ...]) -> bool:
-        """Sem linguagens declaradas a ferramenta serve para qualquer repositório."""
-        return not self.languages or any(language in self.languages for language in languages)
+        """Diz se a ferramenta serve para as linguagens detectadas.
+
+        Sem linguagens declaradas ela serve para qualquer repositório. Sem linguagens
+        detectadas não dá para decidir (a detecção por extensão é heurística), e a
+        ferramenta pedida roda mesmo assim.
+        """
+        if not self.languages or not languages:
+            return True
+        return any(language in self.languages for language in languages)
 
 
 # Somente ferramentas confirmadas na documentação oficial. Cada comando usa a
@@ -108,7 +129,44 @@ ADAPTERS: dict[str, ToolAdapter] = {
         args=("fs", "--format", "sarif"),
         exclude_args=_trivy_excludes,
     ),
+    "ruff": ToolAdapter(
+        name="ruff",
+        executable="ruff",
+        analyzer=Analyzer.QA,
+        languages=("python",),
+        # O alvo não pode ser escrito: `--no-cache` evita o `.ruff_cache`, e `--no-fix`
+        # com `--no-fix-only` anulam `fix`/`fix-only` da configuração dele.
+        # `--exit-zero` mantém 0 com achados; `--force-exclude` vale para a raiz explícita.
+        args=(
+            "check",
+            "--no-cache",
+            "--no-fix",
+            "--no-fix-only",
+            "--exit-zero",
+            "--output-format",
+            "sarif",
+            "--force-exclude",
+        ),
+        exclude_args=_ruff_excludes,
+    ),
 }
+
+
+def tool_suggestions(languages: tuple[str, ...], enabled: tuple[str, ...] = ()) -> tuple[str, ...]:
+    """Sugere ferramentas compatíveis com as linguagens detectadas e ainda não habilitadas."""
+    # Sem linguagens detectadas `applies_to` aceita tudo, mas não há o que sugerir.
+    if not languages:
+        return ()
+    suggestions: list[str] = []
+    for name in sorted(ADAPTERS):
+        adapter = ADAPTERS[name]
+        if not adapter.languages or name in enabled or not adapter.applies_to(languages):
+            continue
+        matched = ", ".join(item for item in languages if item in adapter.languages)
+        suggestions.append(
+            f"Ferramenta externa sugerida para {matched}: {name} (ative com --tool {name})."
+        )
+    return tuple(suggestions)
 
 
 def run_adapter(

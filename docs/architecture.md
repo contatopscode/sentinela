@@ -2,7 +2,7 @@
 
 ## Fluxo
 
-1. `collector.py` valida a raiz e lista arquivos Python (`python_files`) e JavaScript/TypeScript (`script_files`) sem escrever no repositório analisado. Diretórios excluídos são podados antes da descida, e `script_files` por ora alimenta só a varredura de segredos.
+1. `collector.py` valida a raiz e lista arquivos Python (`python_files`) e JavaScript/TypeScript (`script_files`) sem escrever no repositório analisado. Diretórios excluídos são podados antes da descida, e `script_files` por ora alimenta só a varredura de segredos. As linguagens detectadas vêm de todos os caminhos não excluídos, inclusive os grandes ou binários, que ficam fora da leitura de texto.
 2. O orquestrador executa QA, segurança e performance em paralelo. QA permanece inativo sem `--run-tests`; `pip-audit` permanece inativo sem `--network-pip-audit`.
 3. Analisadores determinísticos produzem `Finding`. Ferramentas externas ausentes viram avisos, e cada processo tem timeout.
 4. O limite global de achados é aplicado. O classificador fake preserva severidade e aplica regras simples de falsos positivos.
@@ -13,7 +13,7 @@
 
 - `Finding` é produzido pelos analisadores.
 - `Decision` tem severidade, falso positivo, grupo de duplicidade, confiança e estado de validação.
-- `Report` combina achados, decisões, avisos e metadados da execução.
+- `Report` combina achados, decisões, sugestões, avisos e metadados da execução; as sugestões apontam ferramentas externas pela linguagem detectada.
 - `Classifier` recebe achados em lote e devolve decisões; explicações em texto livre não fazem parte do contrato.
 
 Saídas de modelo precisam conter uma decisão para cada ID enviado, sem IDs repetidos. Após três respostas inválidas no total, os achados mantêm sua severidade original com confiança zero e estado não classificado.

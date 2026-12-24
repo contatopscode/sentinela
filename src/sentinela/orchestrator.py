@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic
 
 from sentinela.adapters.sarif import parse
-from sentinela.adapters.tools import ADAPTERS, run_adapter
+from sentinela.adapters.tools import ADAPTERS, run_adapter, tool_suggestions
 from sentinela.analyzers.base import Analyzer
 from sentinela.analyzers.commands import ToolUnavailableError, find_executable, run_command
 from sentinela.analyzers.performance import PerformanceAnalyzer
@@ -103,6 +103,7 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
         summary=summary,
         findings=tuple(findings),
         decisions=tuple(decisions),
+        suggestions=tool_suggestions(context.languages, context.enabled_tools),
         warnings=tuple(sorted(set(tools_warnings))),
         metadata=ExecutionMetadata(
             duration_seconds=monotonic() - started,
@@ -125,6 +126,10 @@ def _external_findings(context: AnalysisContext, warnings: list[str]) -> list[Fi
         if adapter is None:
             raise ValueError(f"Ferramenta desconhecida: {name}")
         if not adapter.applies_to(context.languages):
+            warnings.append(
+                f"Ferramenta {adapter.name} ignorada: o repositório não tem arquivos de "
+                f"{', '.join(adapter.languages)}."
+            )
             continue
         if find_executable(adapter.executable) is None:
             warnings.append(f"Ferramenta opcional ausente: {adapter.executable}")
