@@ -464,6 +464,7 @@ def _write_junit(command: list[str], content: str) -> None:
         '<testsuite><testcase classname="tests.test_slow" time="1.0" /></testsuite>',
         '<testsuite><testcase name="test_slow" time="1.0" /></testsuite>',
         '<testsuite><testcase classname="outro.modulo" name="test_slow" time="1.0" /></testsuite>',
+        '<testsuite><testcase classname="tests.test_slow" name="test_slow" time="121.0" /></testsuite>',
     ],
 )
 def test_invalid_junit_entries_are_ignored(tmp_path: Path, content: str) -> None:
@@ -495,6 +496,79 @@ def test_utf16_junit_with_dtd_is_rejected(tmp_path: Path) -> None:
     _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
 
     assert durations == ()
+
+
+@pytest.mark.parametrize(
+    "testcase",
+    [
+        'classname="tests.test_slow" name="' + "a" * 600 + '" time="1.0"',
+        'classname="'
+        + ".".join(["tests", "test_slow", *(["x"] * 40)])
+        + '" name="test_slow" time="1.0"',
+    ],
+)
+def test_oversized_junit_identifiers_are_ignored(tmp_path: Path, testcase: str) -> None:
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, f"<testsuite><testcase {testcase} /></testsuite>")
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert durations == ()
+
+
+def test_duration_above_the_suite_timeout_is_ignored(tmp_path: Path) -> None:
+    _write(tmp_path, "tests/test_slow.py", "def test_slow():\n    pass\n")
+    xml = (
+        '<testsuite><testcase classname="tests.test_slow" '
+        'name="test_slow" time="2.5" /></testsuite>'
+    )
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, xml)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(
+        _context(tmp_path, timeout_seconds=2)
+    )
+
+    assert durations == ()
+
+
+def test_ambiguous_module_is_ignored_and_exact_path_wins(tmp_path: Path) -> None:
+    _write(tmp_path, "a/test_x.py", "def test_x():\n    pass\n")
+    _write(tmp_path, "b/test_x.py", "def test_x():\n    pass\n")
+    _write(tmp_path, "tests/test_y.py", "def test_y():\n    pass\n")
+    _write(tmp_path, "other/tests/test_y.py", "def test_y():\n    pass\n")
+    xml = (
+        "<testsuite>"
+        '<testcase classname="test_x" name="test_x" time="2.0" />'
+        '<testcase classname="tests.test_y" name="test_y" time="2.0" />'
+        "</testsuite>"
+    )
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, xml)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert [node.split("::", 1)[0] for node, _ in durations] == ["tests/test_y.py"]
+
+
+def test_suffix_match_with_class_names_resolves_unique_file(tmp_path: Path) -> None:
+    _write(tmp_path, "pkg/tests/test_x.py", "class TestX:\n    pass\n")
+    xml = '<testsuite><testcase classname="test_x.TestX" name="test_m" time="2.0" /></testsuite>'
+
+    def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
+        _write_junit(command, xml)
+        return 0, "", ""
+
+    _, durations = QAAnalyzer(runner=runner).run_with_durations(_context(tmp_path))
+
+    assert [node.split("::", 1)[0] for node, _ in durations] == ["pkg/tests/test_x.py"]
 
 
 def test_durations_come_from_the_junit_report(tmp_path: Path) -> None:

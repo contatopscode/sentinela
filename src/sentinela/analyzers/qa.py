@@ -39,6 +39,10 @@ _CMD_METACHARACTERS = frozenset('&|<>^%!"')
 # O XML é lido com limite de tamanho e sem DTD, para não confiar no conteúdo.
 _MAX_JUNIT_BYTES = 8 * 1024 * 1024
 _MAX_JUNIT_CASES = 10_000
+# O classname e o nome do teste só alimentam o hash; limitar evita trabalho
+# desproporcional com um XML que passa pelo limite de tamanho.
+_MAX_CASE_FIELD = 500
+_MAX_CASE_PARTS = 32
 
 
 class _DtdRejected(Exception):
@@ -322,21 +326,27 @@ def _junit_durations(junit: Path, context: AnalysisContext) -> tuple[tuple[str, 
         if len(durations) >= _MAX_JUNIT_CASES:
             break
         node = _case_node(case.get("classname"), case.get("name"), context)
-        seconds = _case_seconds(case.get("time"))
+        seconds = _case_seconds(case.get("time"), context.timeout_seconds)
         if node is None or seconds is None:
             continue
         durations.append((node, seconds))
     return tuple(durations)
 
 
-def _case_seconds(value: str | None) -> float | None:
+def _case_seconds(value: str | None, limit: int) -> float | None:
+    """Valida a duração contra o tempo disponível para a suíte.
+
+    O valor vem do XML e pode ser controlado por um plugin do projeto testado;
+    um valor dentro do limite ainda pode ser inflado, o que só afeta a
+    heurística de teste lento.
+    """
     if value is None:
         return None
     try:
         seconds = float(value)
     except ValueError:
         return None
-    if not math.isfinite(seconds) or seconds < 0:
+    if not math.isfinite(seconds) or seconds < 0 or seconds > limit:
         return None
     return seconds
 
@@ -367,8 +377,10 @@ def _case_node(classname: str | None, name: str | None, context: AnalysisContext
     """
     if not classname or not name:
         return None
+    if len(classname) > _MAX_CASE_FIELD or len(name) > _MAX_CASE_FIELD:
+        return None
     parts = classname.split(".")
-    if not all(parts):
+    if len(parts) > _MAX_CASE_PARTS or not all(parts):
         return None
     relative = _collected_module(parts, context)
     if relative is None:
@@ -382,23 +394,35 @@ def _collected_module(parts: list[str], context: AnalysisContext) -> str | None:
     """Liga o classname do JUnit a um arquivo Python já coletado.
 
     O pytest não grava o caminho no XML: o classname é o módulo pontuado, com
-    o nome da classe quando houver. O prefixo mais longo que casa com o sufixo
-    de um arquivo coletado é o módulo; testes em subpasta sem __init__.py
-    aparecem só pelo nome do módulo e também são encontrados pelo sufixo.
+    o nome da classe quando houver. Um arquivo cujo módulo inteiro casa com o
+    começo do classname tem prioridade; se só houver casamento por sufixo
+    (testes em subpasta sem __init__.py), ele precisa ser único. Sem arquivo
+    ou com mais de um candidato, a duração fica de fora.
     """
-    known: list[str] = []
+    exact: list[str] = []
+    suffix: list[str] = []
     for path in context.python_files:
         try:
-            known.append(path.relative_to(context.root).as_posix())
+            relative = path.relative_to(context.root).as_posix()
         except ValueError:
             continue
-    for size in range(len(parts), 0, -1):
-        suffix = "/".join(parts[:size]) + ".py"
-        matches = [
-            candidate
-            for candidate in known
-            if candidate == suffix or candidate.endswith("/" + suffix)
-        ]
-        if matches:
-            return min(matches, key=lambda candidate: (len(candidate), candidate))
+        if not relative.endswith(".py"):
+            continue
+        module = relative[:-3].split("/")
+        if len(parts) >= len(module) and parts[: len(module)] == module:
+            exact.append(relative)
+        elif _matches_suffix(parts, module):
+            suffix.append(relative)
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        return None
+    if len(suffix) == 1:
+        return suffix[0]
     return None
+
+
+def _matches_suffix(parts: list[str], module: list[str]) -> bool:
+    return any(
+        parts[:size] == module[-size:] for size in range(1, min(len(parts), len(module)) + 1)
+    )
