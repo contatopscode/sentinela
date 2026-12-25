@@ -148,6 +148,19 @@ def _sql_credential(match: re.Match[str], suffix: str) -> bool:
     return suffix == ".sql" or _has_digit(value) or not any(char.isspace() for char in value)
 
 
+# Captura o valor inteiro de uma atribuição mesmo quando o separador da regex base
+# (&, ;, ,) ou um espaço entre aspas o cortaria; só vale com token específico
+# dentro, para o restante do valor não ficar fora do fingerprint.
+_TOKEN_LITERAL = re.compile(
+    r"(?i)(?<![A-Za-z0-9])(?:" + _LITERAL_KEYWORDS + r")(?![A-Za-z0-9])"
+    r"""\s*[:=]\s*(?:"([^"\n]{12,})"|'([^'\n]{12,})'|([^\s'"]{12,}))"""
+)
+
+
+def _high_confidence_literal(match: re.Match[str], _suffix: str) -> bool:
+    return _contains_high_confidence_secret(match.group(match.lastindex or 0))
+
+
 _LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str], str], bool]], ...] = (
     (
         "credential-literal",
@@ -168,6 +181,7 @@ _LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str], st
         ),
         _sql_credential,
     ),
+    ("credential-literal", _TOKEN_LITERAL, _high_confidence_literal),
 )
 
 

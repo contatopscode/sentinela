@@ -605,6 +605,14 @@ def test_mesmo_valor_reconhecido_por_duas_regras_conta_uma_vez(tmp_path: Path) -
             "token=*AKIAZZZZZZZZZZZZZZZZ-fakeABC123456",
             "token=*AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456",
         ),
+        (
+            "token=&AKIAZZZZZZZZZZZZZZZZ-fakeABC123456",
+            "token=&AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456",
+        ),
+        (
+            'token="AKIAZZZZZZZZZZZZZZZZ fakeABC123456"',
+            'token="AKIAZZZZZZZZZZZZZZZZ fakeXYZ123456"',
+        ),
     ],
 )
 def test_segmento_de_placeholder_nao_esconde_valor_com_chave_aws(
@@ -647,6 +655,20 @@ def test_valores_repetidos_e_intercalados_na_mesma_linha_geram_todos_os_achados(
         "credential-literal:prod.env:1:2",
         "generic-assignment:prod.env:1",
         "generic-assignment:prod.env:1:2",
+    ]
+
+
+def test_separador_continua_separando_valores_sem_token_especifico(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "prod.env"
+    source.write_text("token=abcDEF123456789&token=otherXYZ987654321\n", encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    findings = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert [finding.id for finding in findings] == [
+        "credential-literal:prod.env:1",
+        "credential-literal:prod.env:1:2",
     ]
 
 
