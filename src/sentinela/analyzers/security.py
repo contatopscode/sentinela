@@ -217,7 +217,17 @@ class _BlocoAberto:
     family: str
     line_index: int
     start_col: int
+    header_end: int
     header_text: str
+
+
+@dataclass(slots=True)
+class _BlocoChave:
+    line: int
+    material: str
+    incomplete: bool
+    # Trechos da chave a mascarar antes das demais regras: (linha 0-based, início, fim).
+    spans: tuple[tuple[int, int, int], ...]
 
 
 def _incomplete_key_material(header_text: str) -> str:
@@ -237,8 +247,20 @@ def _key_block_material(
     return "\n".join(parts)
 
 
-def _private_key_blocks(lines: list[str]) -> list[tuple[int, str, bool]]:
-    """Blocos de chave privada em ordem de início: (linha 1-based, material, incompleto).
+def _closed_key_spans(
+    lines: list[str], start_index: int, start_col: int, end_index: int, end_col: int
+) -> tuple[tuple[int, int, int], ...]:
+    """Na linha do BEGIN esconde do marcador ao fim da linha; na do END, até o marcador."""
+    if start_index == end_index:
+        return ((start_index, start_col, end_col),)
+    return (
+        (start_index, start_col, len(lines[start_index])),
+        (end_index, 0, end_col),
+    )
+
+
+def _private_key_blocks(lines: list[str]) -> list[_BlocoChave]:
+    """Blocos de chave privada em ordem de início, com o material e os spans a mascarar.
 
     Cada marcador BEGIN abre um bloco, que fecha no primeiro END da mesma família;
     outro BEGIN antes do fechamento marca o bloco anterior como incompleto, e um
@@ -248,11 +270,19 @@ def _private_key_blocks(lines: list[str]) -> list[tuple[int, str, bool]]:
     custo linear no número de marcadores mesmo com muitos cabeçalhos sem
     fechamento.
     """
-    blocks: list[tuple[int, str, bool]] = []
+    blocks: list[_BlocoChave] = []
     open_block: _BlocoAberto | None = None
 
     def mark_incomplete(state: _BlocoAberto) -> None:
-        blocks.append((state.line_index + 1, _incomplete_key_material(state.header_text), True))
+        blocks.append(
+            _BlocoChave(
+                line=state.line_index + 1,
+                material=_incomplete_key_material(state.header_text),
+                incomplete=True,
+                # Sem END, só o cabeçalho é chave; o resto da linha segue para as regras.
+                spans=((state.line_index, state.start_col, state.header_end),),
+            )
+        )
 
     for index, line in enumerate(lines):
         if "PRIVATE KEY" not in line:
@@ -267,7 +297,7 @@ def _private_key_blocks(lines: list[str]) -> list[tuple[int, str, bool]]:
             if kind == "begin":
                 if open_block is not None:
                     mark_incomplete(open_block)
-                open_block = _BlocoAberto(family, index, col, line[col:end_col])
+                open_block = _BlocoAberto(family, index, col, end_col, line[col:end_col])
                 continue
             if open_block is None or open_block.family != family:
                 continue
@@ -277,11 +307,37 @@ def _private_key_blocks(lines: list[str]) -> list[tuple[int, str, bool]]:
                 material = _key_block_material(
                     lines, open_block.line_index, open_block.start_col, index, end_col
                 )
-                blocks.append((open_block.line_index + 1, material, False))
+                spans = _closed_key_spans(
+                    lines, open_block.line_index, open_block.start_col, index, end_col
+                )
+                blocks.append(
+                    _BlocoChave(
+                        line=open_block.line_index + 1,
+                        material=material,
+                        incomplete=False,
+                        spans=spans,
+                    )
+                )
             open_block = None
     if open_block is not None:
         mark_incomplete(open_block)
     return blocks
+
+
+def _mask_key_spans(line: str, spans: list[tuple[int, int]]) -> str:
+    """Troca cada trecho de chave por um espaço, mantendo o texto fora do bloco."""
+    if not spans:
+        return line
+    parts: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if end <= cursor:
+            continue
+        parts.append(line[cursor:start])
+        parts.append(" ")
+        cursor = end
+    parts.append(line[cursor:])
+    return "".join(parts)
 
 
 class SecurityAnalyzer:
@@ -320,16 +376,19 @@ class SecurityAnalyzer:
                 continue
             file_findings: list[Finding] = []
             key_blocks = _private_key_blocks(lines)
-            if any(incomplete for _, _, incomplete in key_blocks):
+            if any(block.incomplete for block in key_blocks):
                 self.warnings.append(
                     f"{AVISO_ARQUIVO_OMITIDO}{relative}: bloco de chave privada sem END "
                     f"da mesma família em até {_MAX_KEY_BLOCK_LINES} linhas"
                 )
+            key_spans: dict[int, list[tuple[int, int]]] = {}
             ordinals: dict[int, int] = {}
-            for start_line, material, _incomplete in key_blocks:
-                ordinals[start_line] = ordinals.get(start_line, 0) + 1
-                ordinal = ordinals[start_line]
-                identifier = f"private-key:{relative}:{start_line}"
+            for block in key_blocks:
+                for line_index, start_col, end_col in block.spans:
+                    key_spans.setdefault(line_index, []).append((start_col, end_col))
+                ordinals[block.line] = ordinals.get(block.line, 0) + 1
+                ordinal = ordinals[block.line]
+                identifier = f"private-key:{relative}:{block.line}"
                 if ordinal > 1:
                     identifier += f":{ordinal}"
                 file_findings.append(
@@ -339,18 +398,21 @@ class SecurityAnalyzer:
                         rule="private-key",
                         title="Possível segredo embutido no código",
                         file=relative,
-                        line=start_line,
+                        line=block.line,
                         # Só o marcador: qualquer resto da linha pode ser pedaço do
                         # valor (ou outro segredo) que o padrão não delimitou.
                         evidence=SECRET_MARKER,
                         # Hash do conteúdo: trocar a chave no mesmo local muda a
                         # identidade do achado, sem guardar o valor em texto.
-                        fingerprint=content_fingerprint(material),
+                        fingerprint=content_fingerprint(block.material),
                         raw_severity=Severity.HIGH,
                     )
                 )
             for index, line in enumerate(lines):
-                rule = _match_secret(line, path.suffix.lower())
+                # Fora do trecho da chave a linha segue valendo: um segredo na
+                # mesma linha (antes do BEGIN ou depois do END) tem achado próprio.
+                masked = _mask_key_spans(line, key_spans.get(index, []))
+                rule = _match_secret(masked, path.suffix.lower())
                 if rule is None or rule == "private-key":
                     continue
                 number = index + 1
@@ -363,7 +425,7 @@ class SecurityAnalyzer:
                         file=relative,
                         line=number,
                         evidence=SECRET_MARKER,
-                        fingerprint=content_fingerprint(line.strip()),
+                        fingerprint=content_fingerprint(masked.strip()),
                         raw_severity=Severity.HIGH,
                     )
                 )

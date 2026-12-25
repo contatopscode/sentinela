@@ -380,6 +380,48 @@ def test_impressao_digital_distingue_segredo_na_mesma_linha(tmp_path: Path) -> N
     assert "fingerprint" not in primeiro.model_dump_json()
 
 
+def _linha_chave_com_senha(posicao: str, senha: str) -> str:
+    chave = "-----BEGIN RSA PRIVATE KEY-----QUJDREVGR0g=-----END RSA PRIVATE KEY-----"
+    atribuicao = f'password="{senha}"'
+    if posicao == "antes":
+        return atribuicao + " " + chave + "\n"
+    return chave + " " + atribuicao + "\n"
+
+
+@pytest.mark.parametrize("posicao", ["antes", "depois"])
+def test_segredo_fora_do_bloco_na_mesma_linha_tem_achado_proprio(
+    tmp_path: Path, posicao: str
+) -> None:
+    source = tmp_path / "app.py"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text(_linha_chave_com_senha(posicao, "abcDEF123456789"), encoding="utf-8")
+    antes = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text(_linha_chave_com_senha(posicao, "outroSegredo987654321"), encoding="utf-8")
+    senha_trocada = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text(
+        _linha_chave_com_senha(posicao, "abcDEF123456789").replace("QUJDREVGR0g=", "WFlaV1VU"),
+        encoding="utf-8",
+    )
+    chave_trocada = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    assert sorted(antes) == ["generic-assignment:app.py:1", "private-key:app.py:1"]
+    assert sorted(senha_trocada) == sorted(antes)
+    assert sorted(chave_trocada) == sorted(antes)
+    assert antes["private-key:app.py:1"] == senha_trocada["private-key:app.py:1"]
+    assert antes["generic-assignment:app.py:1"] != senha_trocada["generic-assignment:app.py:1"]
+    assert antes["generic-assignment:app.py:1"] == chave_trocada["generic-assignment:app.py:1"]
+    assert antes["private-key:app.py:1"] != chave_trocada["private-key:app.py:1"]
+
+
 @pytest.mark.parametrize(
     ("name", "line", "pieces"),
     [

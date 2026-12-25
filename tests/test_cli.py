@@ -423,6 +423,53 @@ def test_chave_privada_incompleta_reprova_o_gate(projeto: Path, tmp_path: Path, 
     assert "SENTINELA_MAX_FILE_BYTES" in captured.err
 
 
+def _linha_com_chave_e_senha(posicao: str, senha: str) -> str:
+    chave = "-----BEGIN RSA PRIVATE KEY-----QUJDREVGR0g=-----END RSA PRIVATE KEY-----"
+    atribuicao = f'password="{senha}"'
+    if posicao == "antes":
+        return atribuicao + " " + chave + "\n"
+    return chave + " " + atribuicao + "\n"
+
+
+@pytest.mark.parametrize("posicao", ["antes", "depois"])
+def test_baseline_nao_suprime_senha_trocada_na_linha_da_chave(
+    projeto: Path, tmp_path: Path, capsys, posicao: str
+) -> None:
+    (projeto / "app.py").write_text(
+        _linha_com_chave_e_senha(posicao, "abcDEF123456789"), encoding="utf-8"
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "app.py").write_text(
+        _linha_com_chave_e_senha(posicao, "outroSegredo987654321"), encoding="utf-8"
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
+@pytest.mark.parametrize("posicao", ["antes", "depois"])
+def test_baseline_nao_suprime_chave_trocada_com_senha_na_mesma_linha(
+    projeto: Path, tmp_path: Path, capsys, posicao: str
+) -> None:
+    (projeto / "app.py").write_text(
+        _linha_com_chave_e_senha(posicao, "abcDEF123456789"), encoding="utf-8"
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "app.py").write_text(
+        _linha_com_chave_e_senha(posicao, "abcDEF123456789").replace("QUJDREVGR0g=", "WFlaV1VU"),
+        encoding="utf-8",
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
     (projeto / "app.py").unlink()
     (projeto / "tests").mkdir()
