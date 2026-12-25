@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -82,10 +83,22 @@ def _has_digit(value: str) -> bool:
     return re.search(r"[0-9]", value) is not None
 
 
+def _has_placeholder_hint(value: str) -> bool:
+    """Placeholder só vale como palavra ou segmento, não no meio de um token maior."""
+    lowered = value.lower()
+    for hint in _PLACEHOLDER_HINTS:
+        start = lowered.find(hint)
+        while start != -1:
+            if start == 0 or not lowered[start - 1].isalnum():
+                return True
+            start = lowered.find(hint, start + 1)
+    return False
+
+
 def _placeholder_or_reference(value: str) -> bool:
     lowered = value.lower()
     return (
-        any(hint in lowered for hint in _PLACEHOLDER_HINTS)
+        _has_placeholder_hint(value)
         or _ENVIRONMENT_PLACEHOLDER.fullmatch(value) is not None
         or _REFERENCE.match(value) is not None
         or _CONSTANT_NAME.fullmatch(value) is not None
@@ -143,26 +156,36 @@ def _match_secrets(line: str, suffix: str) -> list[tuple[str, str]]:
 
     Cada regra percorre todas as correspondências; padrões literais exigem valor
     plausível, então um placeholder no começo não esconde um valor real adiante.
-    Corresponde a trecho que se sobrepõe a outro já aceito (a mesma atribuição
-    reconhecida por duas regras) não vira achado repetido. O texto devolvido é o
-    valor (ou o token) que disparou a regra, usado só na impressão digital.
-    """
-    accepted_spans: list[tuple[int, int]] = []
-    found: list[tuple[str, str]] = []
+    O mesmo trecho com o mesmo valor reconhecido por duas regras conta uma vez só
+    (fica a regra mais específica, pela ordem dos padrões); trechos sobrepostos
+    com valores diferentes, como um token dentro de uma atribuição maior, ficam
+    ambos para que a troca de qualquer parte mude uma impressão digital. O texto
+    devolvido é o valor (ou o token) que disparou a regra, usado só no hash.
 
-    def overlaps(start: int, end: int) -> bool:
-        return any(
-            start < other_end and other_start < end for other_start, other_end in accepted_spans
-        )
+    Os spans aceitos ficam agrupados pelo valor, em ordem de posição e sem
+    sobreposição, então a consulta é uma busca binária por vizinho: uma linha
+    cheia de segredos repetidos custa quase linear, não quadrático.
+    """
+    accepted: dict[str, list[tuple[int, int]]] = {}
+    found: list[tuple[str, str]] = []
 
     def add(rule: str, match: re.Match[str]) -> None:
         if rule == "private-key":
             return
+        text = match.group(match.lastindex or 0)
         start, end = match.span()
-        if overlaps(start, end):
-            return
-        accepted_spans.append((start, end))
-        found.append((rule, match.group(match.lastindex or 0)))
+        spans = accepted.setdefault(text, [])
+        if not spans or start >= spans[-1][1]:
+            spans.append((start, end))
+        else:
+            index = bisect_left(spans, (start, end))
+            overlaps = (index > 0 and spans[index - 1][1] > start) or (
+                index < len(spans) and spans[index][0] < end
+            )
+            if overlaps:
+                return
+            spans.insert(index, (start, end))
+        found.append((rule, text))
 
     for rule, pattern in _SECRET_PATTERNS:
         for match in pattern.finditer(line):

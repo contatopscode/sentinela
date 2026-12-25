@@ -568,6 +568,42 @@ def test_baseline_nao_suprime_segunda_regra_na_mesma_linha(
     assert capsys.readouterr().err == _MENSAGEM_DO_GATE
 
 
+def test_baseline_nao_suprime_sufixo_de_valor_com_chave_aws(
+    projeto: Path, tmp_path: Path, capsys
+) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text("token=AKIAIOSFODNN7EXAMPLE-abcDEF123456\n", encoding="utf-8")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text(
+        "token=AKIAIOSFODNN7EXAMPLE-changedXYZ123456\n", encoding="utf-8"
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
+def test_baseline_nao_suprime_resto_de_atribuicao_com_chave_aws(
+    projeto: Path, tmp_path: Path, capsys
+) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text(
+        'password="prefix AKIAIOSFODNN7EXAMPLE suffix123"\n', encoding="utf-8"
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text(
+        'password="prefix AKIAIOSFODNN7EXAMPLE suffix999"\n', encoding="utf-8"
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
     (projeto / "app.py").unlink()
     (projeto / "tests").mkdir()

@@ -526,6 +526,66 @@ def test_regras_diferentes_na_mesma_linha_tem_achados_proprios(tmp_path: Path) -
     assert antes[aws] != aws_trocado[aws]
 
 
+def test_valor_maior_sobreposto_nao_perde_o_restante_do_valor(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text("token=AKIAIOSFODNN7EXAMPLE-abcDEF123456\n", encoding="utf-8")
+    antes = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text("token=AKIAIOSFODNN7EXAMPLE-changedXYZ123456\n", encoding="utf-8")
+    sufixo_trocado = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text("token=AKIAZZZZZZZZZZZZZZZZ-abcDEF123456\n", encoding="utf-8")
+    chave_trocada = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    aws = "aws-access-key:prod.env:1"
+    literal = "credential-literal:prod.env:1"
+    assert sorted(antes) == [aws, literal]
+    assert sorted(sufixo_trocado) == sorted(antes)
+    assert sorted(chave_trocada) == sorted(antes)
+    assert antes[aws] == sufixo_trocado[aws]
+    assert antes[literal] != sufixo_trocado[literal]
+    assert antes[literal] != chave_trocada[literal]
+
+
+def test_chave_dentro_de_atribuicao_maior_mantem_valor_completo(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text('password="prefix AKIAIOSFODNN7EXAMPLE suffix123"\n', encoding="utf-8")
+    antes = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text('password="prefix AKIAIOSFODNN7EXAMPLE suffix999"\n', encoding="utf-8")
+    depois = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    aws = "aws-access-key:prod.env:1"
+    literal = "generic-assignment:prod.env:1"
+    assert sorted(antes) == [aws, literal]
+    assert sorted(depois) == sorted(antes)
+    assert antes[aws] == depois[aws]
+    assert antes[literal] != depois[literal]
+
+
+def test_mesmo_valor_reconhecido_por_duas_regras_conta_uma_vez(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    source.write_text('password="AKIAIOSFODNN7EXAMPLE"\n', encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    findings = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert [finding.id for finding in findings] == ["aws-access-key:prod.env:1"]
+
+
 @pytest.mark.parametrize(
     ("name", "line", "pieces"),
     [
