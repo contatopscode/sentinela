@@ -180,6 +180,55 @@ def test_chave_privada_sem_fechamento_marca_varredura_incompleta(tmp_path: Path)
     assert "bloco de chave privada sem END" in warnings[0]
 
 
+def test_cabecalho_sem_fechamento_nao_usa_end_de_outra_chave(tmp_path: Path) -> None:
+    source = tmp_path / "chaves.pem"
+    segunda = "-----BEGIN RSA PRIVATE KEY-----QUJDREVGR0g=-----END RSA PRIVATE KEY-----\n"
+    source.write_text("-----BEGIN RSA PRIVATE KEY-----\n" + segunda, encoding="utf-8")
+    warnings: list[str] = []
+
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(), warnings=warnings).run(
+        AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    )
+
+    assert [finding.id for finding in findings] == [
+        "private-key:chaves.pem:1",
+        "private-key:chaves.pem:2",
+    ]
+    assert len(warnings) == 1
+    assert "bloco de chave privada sem END" in warnings[0]
+
+
+def test_conteudo_depois_do_end_nao_entra_na_impressao_digital(tmp_path: Path) -> None:
+    source = tmp_path / "chave.pem"
+    source.write_text(
+        "---\n-----BEGIN RSA PRIVATE KEY-----QUJD-----END RSA PRIVATE KEY----- comentario\n",
+        encoding="utf-8",
+    )
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    (unica,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    source.write_text(
+        "---\n-----BEGIN RSA PRIVATE KEY-----QUJD-----END RSA PRIVATE KEY----- outro\n",
+        encoding="utf-8",
+    )
+    (depois,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert unica.id == depois.id == "private-key:chave.pem:2"
+    assert unica.fingerprint == depois.fingerprint
+
+
+def test_conteudo_depois_do_end_multilinha_nao_entra_na_impressao(tmp_path: Path) -> None:
+    source = tmp_path / "chave.pem"
+    cabecalho = "-----BEGIN RSA PRIVATE KEY-----\nQUJD\n"
+    source.write_text(cabecalho + "-----END RSA PRIVATE KEY----- sufixo\n", encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    (primeiro,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    source.write_text(cabecalho + "-----END RSA PRIVATE KEY----- outro\n", encoding="utf-8")
+    (segundo,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert primeiro.id == segundo.id == "private-key:chave.pem:1"
+    assert primeiro.fingerprint == segundo.fingerprint
+
+
 def test_chave_de_uma_linha_nao_absorve_a_chave_seguinte(tmp_path: Path) -> None:
     source = tmp_path / "chaves.pem"
     primeira_linha = "-----BEGIN RSA PRIVATE KEY-----QUJDREVGR0g=-----END RSA PRIVATE KEY-----\n"

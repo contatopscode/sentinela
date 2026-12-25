@@ -212,13 +212,16 @@ def mask_secrets(text: str) -> str:
     return mask_text(masked)
 
 
-def _key_end_positions(lines: list[str]) -> dict[str, list[int]]:
-    """Índices das linhas de END por família de chave privada, montados uma vez."""
+def _key_markers(lines: list[str]) -> tuple[dict[str, list[int]], list[int]]:
+    """Índices de END por família e de cabeçalhos, montados uma vez por arquivo."""
     positions: dict[str, list[int]] = {}
+    headers: list[int] = []
     for index, line in enumerate(lines):
+        if _PRIVATE_KEY_HEADER.search(line):
+            headers.append(index)
         for match in _PRIVATE_KEY_END.finditer(line):
             positions.setdefault(match.group(1), []).append(index)
-    return positions
+    return positions, headers
 
 
 def _secret_material(
@@ -227,16 +230,17 @@ def _secret_material(
     lines: list[str],
     index: int,
     key_ends: dict[str, list[int]],
+    key_headers: list[int],
 ) -> tuple[str, bool]:
     """Material cuja troca muda a identidade do achado, e se o bloco ficou incompleto.
 
-    Segredo de uma linha usa a própria linha. Chave privada é um bloco: o corpo
-    inteiro entra, até o END da mesma família do cabeçalho, senão trocar a chave
-    mantendo o cabeçalho não mudaria o achado; um END de outra família não encerra
-    o bloco, e uma chave de uma linha fecha na própria linha. Bloco sem fechamento
-    ou acima do teto não é coberto: devolve o marcador de incompleto para o
-    chamador registrar a varredura incompleta, sem custo quadrático em arquivo
-    com muitos cabeçalhos.
+    Segredo de uma linha usa a própria linha. Chave privada é um bloco: o material
+    começa no BEGIN do cabeçalho e termina no END da mesma família (inclusive na
+    própria linha, sem incluir o que vem depois dele), senão trocar a chave mantendo
+    o cabeçalho não mudaria o achado; um END de outra família não encerra o bloco.
+    Bloco sem fechamento, com outro cabeçalho antes do END ou acima do teto não é
+    coberto: devolve o marcador de incompleto para o chamador registrar a varredura
+    incompleta, sem custo quadrático em arquivo com muitos cabeçalhos.
     """
     if rule != "private-key":
         return line.strip(), False
@@ -245,18 +249,27 @@ def _secret_material(
         return line.strip(), False
     family = header.group(1)
     end_marker = f"-----END {family}PRIVATE KEY-----"
-    if line.find(end_marker, header.end()) != -1:
-        return line.strip(), False
+    same_line = line.find(end_marker, header.end())
+    if same_line != -1:
+        return line[header.start() : same_line + len(end_marker)].strip(), False
     candidates = key_ends.get(family, [])
     slot = bisect_right(candidates, index)
     block_end = candidates[slot] if slot < len(candidates) else None
-    if block_end is None or block_end - index + 1 > _MAX_KEY_BLOCK_LINES:
-        incomplete = (
-            f"{line.strip()}\x00bloco de chave privada sem END da mesma família "
-            + f"em até {_MAX_KEY_BLOCK_LINES} linhas"
-        )
+    header_slot = bisect_right(key_headers, index)
+    nested_header = (
+        block_end is not None
+        and header_slot < len(key_headers)
+        and key_headers[header_slot] <= block_end
+    )
+    if block_end is None or nested_header or block_end - index + 1 > _MAX_KEY_BLOCK_LINES:
+        marker = "bloco de chave privada sem END da mesma família em até"
+        incomplete = f"{line[header.start() :].strip()}\x00{marker} {_MAX_KEY_BLOCK_LINES} linhas"
         return incomplete, True
-    block = [lines[number].strip() for number in range(index, block_end + 1)]
+    block = [line[header.start() :].strip()]
+    block.extend(lines[number].strip() for number in range(index + 1, block_end))
+    closing = lines[block_end]
+    close_at = closing.find(end_marker)
+    block.append(closing[: close_at + len(end_marker)].strip())
     return "\n".join(block), False
 
 
@@ -295,6 +308,7 @@ class SecurityAnalyzer:
                 )
                 continue
             key_ends: dict[str, list[int]] | None = None
+            key_headers: list[int] = []
             warned_incomplete = False
             for index, line in enumerate(lines):
                 number = index + 1
@@ -302,8 +316,10 @@ class SecurityAnalyzer:
                 if rule is None:
                     continue
                 if rule == "private-key" and key_ends is None:
-                    key_ends = _key_end_positions(lines)
-                material, incomplete = _secret_material(rule, line, lines, index, key_ends or {})
+                    key_ends, key_headers = _key_markers(lines)
+                material, incomplete = _secret_material(
+                    rule, line, lines, index, key_ends or {}, key_headers
+                )
                 if incomplete and not warned_incomplete:
                     warned_incomplete = True
                     self.warnings.append(
