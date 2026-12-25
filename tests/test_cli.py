@@ -512,6 +512,62 @@ def test_baseline_nao_suprime_segredo_antes_do_end(projeto: Path, tmp_path: Path
     assert capsys.readouterr().err == "sentinela: 2 achado(s) novo(s) com severidade mínima high.\n"
 
 
+@pytest.mark.parametrize(
+    ("antes", "depois"),
+    [
+        (
+            "token=abcDEF123456789 token=otherXYZ987654321",
+            "token=abcDEF123456789 token=changedXYZ1234567",
+        ),
+        (
+            "token=abcDEF123456789 token=otherXYZ987654321",
+            "token=otherXYZ987654321 token=otherXYZ987654321",
+        ),
+    ],
+)
+def test_baseline_nao_suprime_segundo_segredo_na_mesma_linha(
+    projeto: Path, tmp_path: Path, capsys, antes: str, depois: str
+) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text(antes + "\n", encoding="utf-8")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text(depois + "\n", encoding="utf-8")
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
+@pytest.mark.parametrize(
+    ("antes", "depois"),
+    [
+        (
+            "AKIAIOSFODNN7EXAMPLE token=abcDEF123456789",
+            "AKIAIOSFODNN7EXAMPLE token=changedXYZ1234567",
+        ),
+        (
+            "AKIAIOSFODNN7EXAMPLE token=abcDEF123456789",
+            "AKIAZZZZZZZZZZZZZZZZ token=abcDEF123456789",
+        ),
+    ],
+)
+def test_baseline_nao_suprime_segunda_regra_na_mesma_linha(
+    projeto: Path, tmp_path: Path, capsys, antes: str, depois: str
+) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text(antes + "\n", encoding="utf-8")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text(depois + "\n", encoding="utf-8")
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
     (projeto / "app.py").unlink()
     (projeto / "tests").mkdir()

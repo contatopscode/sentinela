@@ -138,22 +138,40 @@ _LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str], st
 )
 
 
-def _match_secret(line: str, suffix: str) -> tuple[str, str] | None:
-    """Primeira regra que casa com a linha e o trecho do segredo que a disparou.
+def _match_secrets(line: str, suffix: str) -> list[tuple[str, str]]:
+    """Todos os segredos distintos da linha, em ordem de regra e de posição.
 
-    Padrões literais percorrem todas as correspondências: um placeholder descartado
-    no começo da linha não esconde um valor literal mais adiante. O trecho devolvido
-    é o valor (ou o token inteiro) da regra, usado só na impressão digital do achado.
+    Cada regra percorre todas as correspondências; padrões literais exigem valor
+    plausível, então um placeholder no começo não esconde um valor real adiante.
+    Corresponde a trecho que se sobrepõe a outro já aceito (a mesma atribuição
+    reconhecida por duas regras) não vira achado repetido. O texto devolvido é o
+    valor (ou o token) que disparou a regra, usado só na impressão digital.
     """
+    accepted_spans: list[tuple[int, int]] = []
+    found: list[tuple[str, str]] = []
+
+    def overlaps(start: int, end: int) -> bool:
+        return any(
+            start < other_end and other_start < end for other_start, other_end in accepted_spans
+        )
+
+    def add(rule: str, match: re.Match[str]) -> None:
+        if rule == "private-key":
+            return
+        start, end = match.span()
+        if overlaps(start, end):
+            return
+        accepted_spans.append((start, end))
+        found.append((rule, match.group(match.lastindex or 0)))
+
     for rule, pattern in _SECRET_PATTERNS:
-        match = pattern.search(line)
-        if match:
-            return rule, match.group(match.lastindex or 0)
+        for match in pattern.finditer(line):
+            add(rule, match)
     for rule, pattern, is_literal in _LITERAL_PATTERNS:
         for match in pattern.finditer(line):
             if is_literal(match, suffix):
-                return rule, match.group(match.lastindex or 0)
-    return None
+                add(rule, match)
+    return found
 
 
 SECRET_MARKER = "[SEGREDO:mascarado]"
@@ -422,32 +440,34 @@ class SecurityAnalyzer:
                         raw_severity=Severity.HIGH,
                     )
                 )
+            secret_ordinals: dict[tuple[str, int], int] = {}
             for index, line in enumerate(lines):
                 # Fora do trecho da chave a linha segue valendo: um segredo na
                 # mesma linha (antes do BEGIN ou depois do END) tem achado próprio.
                 masked = _mask_key_spans(line, key_spans.get(index, []))
-                match = _match_secret(masked, path.suffix.lower())
-                if match is None:
-                    continue
-                rule, secret_text = match
-                if rule == "private-key":
-                    continue
                 number = index + 1
-                file_findings.append(
-                    Finding(
-                        id=f"{rule}:{relative}:{number}",
-                        analyzer=Analyzer.SECURITY,
-                        rule=rule,
-                        title="Possível segredo embutido no código",
-                        file=relative,
-                        line=number,
-                        evidence=SECRET_MARKER,
-                        # Hash do valor que casou a regra: o resto da linha (inclusive
-                        # o corpo de uma chave) não interfere na identidade do achado.
-                        fingerprint=content_fingerprint(secret_text),
-                        raw_severity=Severity.HIGH,
+                for rule, secret_text in _match_secrets(masked, path.suffix.lower()):
+                    counter = (rule, number)
+                    secret_ordinals[counter] = secret_ordinals.get(counter, 0) + 1
+                    ordinal = secret_ordinals[counter]
+                    identifier = f"{rule}:{relative}:{number}"
+                    if ordinal > 1:
+                        identifier += f":{ordinal}"
+                    file_findings.append(
+                        Finding(
+                            id=identifier,
+                            analyzer=Analyzer.SECURITY,
+                            rule=rule,
+                            title="Possível segredo embutido no código",
+                            file=relative,
+                            line=number,
+                            evidence=SECRET_MARKER,
+                            # Hash do valor que casou a regra: o resto da linha (inclusive
+                            # o corpo de uma chave) não interfere na identidade do achado.
+                            fingerprint=content_fingerprint(secret_text),
+                            raw_severity=Severity.HIGH,
+                        )
                     )
-                )
             file_findings.sort(key=lambda item: (item.line or 0, item.id))
             findings.extend(file_findings)
         return findings

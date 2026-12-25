@@ -466,6 +466,66 @@ def test_segredo_antes_do_end_na_ultima_linha_tem_achado_proprio(
     ]
 
 
+def test_dois_valores_literais_na_mesma_linha_geram_dois_achados(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text("token=abcDEF123456789 token=otherXYZ987654321\n", encoding="utf-8")
+    antes = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text("token=abcDEF123456789 token=changedXYZ1234567\n", encoding="utf-8")
+    segundo_trocado = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text("token=otherXYZ987654321 token=otherXYZ987654321\n", encoding="utf-8")
+    primeiro_trocado = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    primeiro = "credential-literal:prod.env:1"
+    segundo = "credential-literal:prod.env:1:2"
+    assert sorted(antes) == [primeiro, segundo]
+    assert sorted(segundo_trocado) == sorted(antes)
+    assert sorted(primeiro_trocado) == sorted(antes)
+    assert antes[primeiro] == segundo_trocado[primeiro]
+    assert antes[segundo] != segundo_trocado[segundo]
+    assert antes[primeiro] != primeiro_trocado[primeiro]
+    assert antes[segundo] == primeiro_trocado[segundo]
+
+
+def test_regras_diferentes_na_mesma_linha_tem_achados_proprios(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text("AKIAIOSFODNN7EXAMPLE token=abcDEF123456789\n", encoding="utf-8")
+    antes = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text("AKIAIOSFODNN7EXAMPLE token=changedXYZ1234567\n", encoding="utf-8")
+    token_trocado = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text("AKIAZZZZZZZZZZZZZZZZ token=abcDEF123456789\n", encoding="utf-8")
+    aws_trocado = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    aws = "aws-access-key:prod.env:1"
+    token = "credential-literal:prod.env:1"
+    assert sorted(antes) == [aws, token]
+    assert sorted(token_trocado) == sorted(antes)
+    assert sorted(aws_trocado) == sorted(antes)
+    assert antes[aws] == token_trocado[aws]
+    assert antes[token] != token_trocado[token]
+    assert antes[token] == aws_trocado[token]
+    assert antes[aws] != aws_trocado[aws]
+
+
 @pytest.mark.parametrize(
     ("name", "line", "pieces"),
     [
