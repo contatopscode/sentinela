@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from collections.abc import Callable
 from pathlib import Path
 
@@ -151,6 +152,10 @@ def _match_secret(line: str, suffix: str) -> str | None:
 
 SECRET_MARKER = "[SEGREDO:mascarado]"
 _PRIVATE_KEY_HEADER = re.compile(r"-----BEGIN ((?:RSA |EC |OPENSSH )?)PRIVATE KEY-----")
+_PRIVATE_KEY_END = re.compile(r"-----END ((?:RSA |EC |OPENSSH )?)PRIVATE KEY-----")
+# Chave privada costuma ter poucas dezenas de linhas; o teto limita o custo por
+# bloco e, quando estourado, a varredura é marcada como incompleta (fail-closed).
+_MAX_KEY_BLOCK_LINES = 512
 
 # Mensagem de ferramenta externa é texto livre, e aqui mascarar demais é melhor do
 # que vazar. A palavra-chave vale no meio ou no fim de um identificador composto
@@ -207,26 +212,52 @@ def mask_secrets(text: str) -> str:
     return mask_text(masked)
 
 
-def _secret_material(rule: str, line: str, lines: list[str], index: int) -> str:
-    """Texto cuja troca muda a identidade do achado, sem guardar o segredo.
+def _key_end_positions(lines: list[str]) -> dict[str, list[int]]:
+    """Índices das linhas de END por família de chave privada, montados uma vez."""
+    positions: dict[str, list[int]] = {}
+    for index, line in enumerate(lines):
+        for match in _PRIVATE_KEY_END.finditer(line):
+            positions.setdefault(match.group(1), []).append(index)
+    return positions
+
+
+def _secret_material(
+    rule: str,
+    line: str,
+    lines: list[str],
+    index: int,
+    key_ends: dict[str, list[int]],
+) -> tuple[str, bool]:
+    """Material cuja troca muda a identidade do achado, e se o bloco ficou incompleto.
 
     Segredo de uma linha usa a própria linha. Chave privada é um bloco: o corpo
-    inteiro entra, até o END da mesma família do cabeçalho (ou até o fim do
-    arquivo se o bloco não fechar), senão trocar a chave mantendo o cabeçalho não
-    mudaria o achado; um END de outra família não encerra o bloco.
+    inteiro entra, até o END da mesma família do cabeçalho, senão trocar a chave
+    mantendo o cabeçalho não mudaria o achado; um END de outra família não encerra
+    o bloco, e uma chave de uma linha fecha na própria linha. Bloco sem fechamento
+    ou acima do teto não é coberto: devolve o marcador de incompleto para o
+    chamador registrar a varredura incompleta, sem custo quadrático em arquivo
+    com muitos cabeçalhos.
     """
     if rule != "private-key":
-        return line.strip()
+        return line.strip(), False
     header = _PRIVATE_KEY_HEADER.search(line)
     if header is None:
-        return line.strip()
-    end_marker = f"-----END {header.group(1)}PRIVATE KEY-----"
-    block = [line.strip()]
-    for following in lines[index + 1 :]:
-        block.append(following.strip())
-        if end_marker in following:
-            break
-    return "\n".join(block)
+        return line.strip(), False
+    family = header.group(1)
+    end_marker = f"-----END {family}PRIVATE KEY-----"
+    if line.find(end_marker, header.end()) != -1:
+        return line.strip(), False
+    candidates = key_ends.get(family, [])
+    slot = bisect_right(candidates, index)
+    block_end = candidates[slot] if slot < len(candidates) else None
+    if block_end is None or block_end - index + 1 > _MAX_KEY_BLOCK_LINES:
+        incomplete = (
+            f"{line.strip()}\x00bloco de chave privada sem END da mesma família "
+            + f"em até {_MAX_KEY_BLOCK_LINES} linhas"
+        )
+        return incomplete, True
+    block = [lines[number].strip() for number in range(index, block_end + 1)]
+    return "\n".join(block), False
 
 
 class SecurityAnalyzer:
@@ -263,12 +294,22 @@ class SecurityAnalyzer:
                     f"de segredos ({type(exc).__name__})"
                 )
                 continue
+            key_ends: dict[str, list[int]] | None = None
+            warned_incomplete = False
             for index, line in enumerate(lines):
                 number = index + 1
                 rule = _match_secret(line, path.suffix.lower())
                 if rule is None:
                     continue
-                material = _secret_material(rule, line, lines, index)
+                if rule == "private-key" and key_ends is None:
+                    key_ends = _key_end_positions(lines)
+                material, incomplete = _secret_material(rule, line, lines, index, key_ends or {})
+                if incomplete and not warned_incomplete:
+                    warned_incomplete = True
+                    self.warnings.append(
+                        f"{AVISO_ARQUIVO_OMITIDO}{relative}: bloco de chave privada sem END "
+                        f"da mesma família em até {_MAX_KEY_BLOCK_LINES} linhas"
+                    )
                 findings.append(
                     Finding(
                         id=f"{rule}:{relative}:{number}",

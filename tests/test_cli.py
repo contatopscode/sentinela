@@ -354,6 +354,22 @@ def test_baseline_nao_suprime_corpo_de_chave_privada_trocado(
     assert "WFlaV1VU" not in texto
 
 
+def test_chave_privada_incompleta_reprova_o_gate(projeto: Path, tmp_path: Path, capsys) -> None:
+    (projeto / "app.py").write_text(
+        "-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD\n" * 600, encoding="utf-8"
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+
+    # Mesmo sem achado novo, o bloco não coberto marca a varredura como incompleta.
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    captured = capsys.readouterr()
+    assert "Arquivo não lido: app.py: bloco de chave privada sem END" in captured.out
+    assert "SENTINELA_MAX_FILE_BYTES" in captured.err
+
+
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
     (projeto / "app.py").unlink()
     (projeto / "tests").mkdir()

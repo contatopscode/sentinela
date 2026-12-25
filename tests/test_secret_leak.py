@@ -148,16 +148,61 @@ def _chave_mutavel(tmp_path: Path, linhas: list[str]) -> Finding:
     return finding
 
 
-def test_impressao_digital_cobre_chave_privada_acima_de_512_linhas(tmp_path: Path) -> None:
+def test_chave_privada_acima_do_limite_marca_varredura_incompleta(tmp_path: Path) -> None:
+    source = tmp_path / "chave.pem"
     linhas = [f"LINHA{numero:04d}\n" for numero in range(600)]
-    primeiro = _chave_mutavel(tmp_path, linhas)
-    trocadas = list(linhas)
-    trocadas[590] = "LINHA_TROCADA\n"
-    segundo = _chave_mutavel(tmp_path, trocadas)
+    source.write_text(
+        "-----BEGIN RSA PRIVATE KEY-----\n" + "".join(linhas) + "-----END RSA PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+    warnings: list[str] = []
 
-    assert primeiro.id == segundo.id == "private-key:chave.pem:1"
-    assert primeiro.fingerprint != segundo.fingerprint
-    assert "LINHA0590" not in primeiro.fingerprint
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(), warnings=warnings).run(
+        AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    )
+
+    assert [finding.id for finding in findings] == ["private-key:chave.pem:1"]
+    assert len(warnings) == 1
+    assert "bloco de chave privada sem END" in warnings[0]
+
+
+def test_chave_privada_sem_fechamento_marca_varredura_incompleta(tmp_path: Path) -> None:
+    source = tmp_path / "aberta.pem"
+    source.write_text("-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD\n" * 20, encoding="utf-8")
+    warnings: list[str] = []
+
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(), warnings=warnings).run(
+        AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    )
+
+    assert [finding.id for finding in findings] == ["private-key:aberta.pem:1"]
+    assert len(warnings) == 1
+    assert "bloco de chave privada sem END" in warnings[0]
+
+
+def test_chave_de_uma_linha_nao_absorve_a_chave_seguinte(tmp_path: Path) -> None:
+    source = tmp_path / "chaves.pem"
+    primeira_linha = "-----BEGIN RSA PRIVATE KEY-----QUJDREVGR0g=-----END RSA PRIVATE KEY-----\n"
+    segunda_linha = "-----BEGIN RSA PRIVATE KEY-----WFlaV1VU-----END RSA PRIVATE KEY-----\n"
+    source.write_text(primeira_linha + segunda_linha, encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    antes = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text(
+        primeira_linha
+        + "-----BEGIN RSA PRIVATE KEY-----T1VUUkFDT1JQTw==-----END RSA PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+    depois = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    assert set(antes) == {"private-key:chaves.pem:1", "private-key:chaves.pem:2"}
+    assert antes["private-key:chaves.pem:1"] == depois["private-key:chaves.pem:1"]
+    assert antes["private-key:chaves.pem:2"] != depois["private-key:chaves.pem:2"]
 
 
 def test_impressao_digital_nao_para_em_end_de_outra_familia(tmp_path: Path) -> None:
