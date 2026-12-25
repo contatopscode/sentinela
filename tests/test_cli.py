@@ -615,6 +615,10 @@ def test_baseline_nao_suprime_resto_de_atribuicao_com_chave_aws(
             "token=example-AKIAZZZZZZZZZZZZZZZZ-abcDEF123456",
             "token=example-AKIAZZZZZZZZZZZZZZZZ-changedXYZ123456",
         ),
+        (
+            "token=env.AKIAZZZZZZZZZZZZZZZZ-fakeABC123456",
+            "token=env.AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456",
+        ),
     ],
 )
 def test_baseline_nao_suprime_sufixo_apos_segmento_de_placeholder(

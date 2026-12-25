@@ -104,12 +104,14 @@ def _contains_high_confidence_secret(value: str) -> bool:
 
 
 def _placeholder_or_reference(value: str) -> bool:
+    # Um valor que carrega token específico (AWS, GitHub) é tratado como literal
+    # mesmo com prefixo de referência (env., self., ...) ou segmento fake/example:
+    # o resto do valor também precisa entrar no baseline.
+    if _contains_high_confidence_secret(value):
+        return False
     lowered = value.lower()
-    # Um valor que carrega token específico (mesmo com segmento fake/example)
-    # não é placeholder: o resto do valor também precisa entrar no baseline.
-    placeholder = _has_placeholder_hint(value) and not _contains_high_confidence_secret(value)
     return (
-        placeholder
+        _has_placeholder_hint(value)
         or _ENVIRONMENT_PLACEHOLDER.fullmatch(value) is not None
         or _REFERENCE.match(value) is not None
         or _CONSTANT_NAME.fullmatch(value) is not None
@@ -174,8 +176,9 @@ def _match_secrets(line: str, suffix: str) -> list[tuple[str, str]]:
     devolvido é o valor (ou o token) que disparou a regra, usado só no hash.
 
     Os spans aceitos ficam agrupados pelo valor, em ordem de posição e sem
-    sobreposição, então a consulta é uma busca binária por vizinho: uma linha
-    cheia de segredos repetidos custa quase linear, não quadrático.
+    sobreposição; cada regra anda um cursor sobre os spans já aceitos daquele
+    valor e funde as listas por merge linear, sem inserção no meio de lista:
+    uma linha cheia de segredos repetidos ou intercalados custa linear.
     """
     accepted: dict[str, list[tuple[int, int]]] = {}
     found: list[tuple[str, str]] = []
