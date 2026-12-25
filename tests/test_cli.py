@@ -470,6 +470,48 @@ def test_baseline_nao_suprime_chave_trocada_com_senha_na_mesma_linha(
     assert capsys.readouterr().err == _MENSAGEM_DO_GATE
 
 
+def test_baseline_nao_suprime_segundo_valor_apos_placeholder_na_linha_da_chave(
+    projeto: Path, tmp_path: Path, capsys
+) -> None:
+    chave = "-----BEGIN RSA PRIVATE KEY-----QUJD-----END RSA PRIVATE KEY-----"
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text(
+        f"token=changeme123456 token=abcDEF123456789 {chave}\n", encoding="utf-8"
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text(
+        f"token=changeme123456 token=outroValor987654321 {chave}\n", encoding="utf-8"
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
+def test_baseline_nao_suprime_segredo_antes_do_end(projeto: Path, tmp_path: Path, capsys) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "chave.pem").write_text(
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        'password="abcDEF123456789"-----END RSA PRIVATE KEY-----\n',
+        encoding="utf-8",
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "chave.pem").write_text(
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        'password="outroSegredo987654321"-----END RSA PRIVATE KEY-----\n',
+        encoding="utf-8",
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    # A senha está dentro do material da chave (BEGIN..END), então muda os dois achados.
+    assert capsys.readouterr().err == "sentinela: 2 achado(s) novo(s) com severidade mínima high.\n"
+
+
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
     (projeto / "app.py").unlink()
     (projeto / "tests").mkdir()

@@ -138,15 +138,21 @@ _LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str], st
 )
 
 
-def _match_secret(line: str, suffix: str) -> str | None:
-    """Primeira regra que casa com a linha; padrões literais exigem valor plausível."""
+def _match_secret(line: str, suffix: str) -> tuple[str, str] | None:
+    """Primeira regra que casa com a linha e o trecho do segredo que a disparou.
+
+    Padrões literais percorrem todas as correspondências: um placeholder descartado
+    no começo da linha não esconde um valor literal mais adiante. O trecho devolvido
+    é o valor (ou o token inteiro) da regra, usado só na impressão digital do achado.
+    """
     for rule, pattern in _SECRET_PATTERNS:
-        if pattern.search(line):
-            return rule
-    for rule, pattern, is_literal in _LITERAL_PATTERNS:
         match = pattern.search(line)
-        if match and is_literal(match, suffix):
-            return rule
+        if match:
+            return rule, match.group(match.lastindex or 0)
+    for rule, pattern, is_literal in _LITERAL_PATTERNS:
+        for match in pattern.finditer(line):
+            if is_literal(match, suffix):
+                return rule, match.group(match.lastindex or 0)
     return None
 
 
@@ -248,14 +254,17 @@ def _key_block_material(
 
 
 def _closed_key_spans(
-    lines: list[str], start_index: int, start_col: int, end_index: int, end_col: int
+    start_index: int,
+    start_col: int,
+    header_end: int,
+    end_index: int,
+    end_start_col: int,
+    end_col: int,
 ) -> tuple[tuple[int, int, int], ...]:
-    """Na linha do BEGIN esconde do marcador ao fim da linha; na do END, até o marcador."""
-    if start_index == end_index:
-        return ((start_index, start_col, end_col),)
+    """Mascara só os marcadores BEGIN e END; o resto da linha segue para as regras."""
     return (
-        (start_index, start_col, len(lines[start_index])),
-        (end_index, 0, end_col),
+        (start_index, start_col, header_end),
+        (end_index, end_start_col, end_col),
     )
 
 
@@ -308,7 +317,12 @@ def _private_key_blocks(lines: list[str]) -> list[_BlocoChave]:
                     lines, open_block.line_index, open_block.start_col, index, end_col
                 )
                 spans = _closed_key_spans(
-                    lines, open_block.line_index, open_block.start_col, index, end_col
+                    open_block.line_index,
+                    open_block.start_col,
+                    open_block.header_end,
+                    index,
+                    col,
+                    end_col,
                 )
                 blocks.append(
                     _BlocoChave(
@@ -325,7 +339,7 @@ def _private_key_blocks(lines: list[str]) -> list[_BlocoChave]:
 
 
 def _mask_key_spans(line: str, spans: list[tuple[int, int]]) -> str:
-    """Troca cada trecho de chave por um espaço, mantendo o texto fora do bloco."""
+    """Troca cada marcador por um espaço, mantendo o resto da linha para as regras."""
     if not spans:
         return line
     parts: list[str] = []
@@ -412,8 +426,11 @@ class SecurityAnalyzer:
                 # Fora do trecho da chave a linha segue valendo: um segredo na
                 # mesma linha (antes do BEGIN ou depois do END) tem achado próprio.
                 masked = _mask_key_spans(line, key_spans.get(index, []))
-                rule = _match_secret(masked, path.suffix.lower())
-                if rule is None or rule == "private-key":
+                match = _match_secret(masked, path.suffix.lower())
+                if match is None:
+                    continue
+                rule, secret_text = match
+                if rule == "private-key":
                     continue
                 number = index + 1
                 file_findings.append(
@@ -425,7 +442,9 @@ class SecurityAnalyzer:
                         file=relative,
                         line=number,
                         evidence=SECRET_MARKER,
-                        fingerprint=content_fingerprint(masked.strip()),
+                        # Hash do valor que casou a regra: o resto da linha (inclusive
+                        # o corpo de uma chave) não interfere na identidade do achado.
+                        fingerprint=content_fingerprint(secret_text),
                         raw_severity=Severity.HIGH,
                     )
                 )

@@ -422,6 +422,50 @@ def test_segredo_fora_do_bloco_na_mesma_linha_tem_achado_proprio(
     assert antes["private-key:app.py:1"] != chave_trocada["private-key:app.py:1"]
 
 
+def test_segundo_valor_literal_na_mesma_linha_nao_fica_fora(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text("token=changeme123456 token=abcDEF123456789\n", encoding="utf-8")
+    (primeiro,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    source.write_text("token=changeme123456 token=outroValor987654321\n", encoding="utf-8")
+    (segundo,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert primeiro.id == segundo.id == "credential-literal:prod.env:1"
+    assert primeiro.fingerprint != segundo.fingerprint
+
+
+def test_linha_so_com_placeholders_nao_gera_achado(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    source.write_text("token=changeme123456 token=example123456789\n", encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+
+    assert SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto) == []
+
+
+@pytest.mark.parametrize(
+    ("segredo", "regra"),
+    [
+        ('password="abcDEF123456789"', "generic-assignment"),
+        ("AKIAIOSFODNN7EXAMPLE", "aws-access-key"),
+    ],
+)
+def test_segredo_antes_do_end_na_ultima_linha_tem_achado_proprio(
+    tmp_path: Path, segredo: str, regra: str
+) -> None:
+    source = tmp_path / "chave.pem"
+    source.write_text(
+        "-----BEGIN RSA PRIVATE KEY-----\n" + segredo + "-----END RSA PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    findings = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert sorted(finding.id for finding in findings) == [
+        f"{regra}:chave.pem:2",
+        "private-key:chave.pem:1",
+    ]
+
+
 @pytest.mark.parametrize(
     ("name", "line", "pieces"),
     [
