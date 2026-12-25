@@ -613,6 +613,10 @@ def test_mesmo_valor_reconhecido_por_duas_regras_conta_uma_vez(tmp_path: Path) -
             'token="AKIAZZZZZZZZZZZZZZZZ fakeABC123456"',
             'token="AKIAZZZZZZZZZZZZZZZZ fakeXYZ123456"',
         ),
+        (
+            'token="AKIAZZZZZZZZZZZZZZZZ\\" fakeABC123456"',
+            'token="AKIAZZZZZZZZZZZZZZZZ\\" fakeXYZ123456"',
+        ),
     ],
 )
 def test_segmento_de_placeholder_nao_esconde_valor_com_chave_aws(
@@ -670,6 +674,30 @@ def test_separador_continua_separando_valores_sem_token_especifico(
         "credential-literal:prod.env:1",
         "credential-literal:prod.env:1:2",
     ]
+
+
+def test_parametros_separados_em_query_nao_compõem_valor(tmp_path: Path) -> None:
+    source = tmp_path / "prod.env"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text(
+        "token=abcDEF123456789&token=AKIAZZZZZZZZZZZZZZZZ-fakeABC123456\n",
+        encoding="utf-8",
+    )
+    findings = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert [finding.id for finding in findings] == [
+        "aws-access-key:prod.env:1",
+        "credential-literal:prod.env:1",
+        "credential-literal:prod.env:1:2",
+    ]
+
+    source.write_text("token=AKIAZZZZZZZZZZZZZZZZ&page=1\n", encoding="utf-8")
+    (pagina1,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    source.write_text("token=AKIAZZZZZZZZZZZZZZZZ&page=2\n", encoding="utf-8")
+    (pagina2,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert pagina1.id == pagina2.id == "aws-access-key:prod.env:1"
+    assert pagina1.fingerprint == pagina2.fingerprint
 
 
 @pytest.mark.parametrize(

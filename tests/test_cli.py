@@ -631,6 +631,10 @@ def test_baseline_nao_suprime_resto_de_atribuicao_com_chave_aws(
             'token="AKIAZZZZZZZZZZZZZZZZ fakeABC123456"',
             'token="AKIAZZZZZZZZZZZZZZZZ fakeXYZ123456"',
         ),
+        (
+            'token="AKIAZZZZZZZZZZZZZZZZ\\" fakeABC123456"',
+            'token="AKIAZZZZZZZZZZZZZZZZ\\" fakeXYZ123456"',
+        ),
     ],
 )
 def test_baseline_nao_suprime_sufixo_apos_segmento_de_placeholder(
@@ -646,6 +650,42 @@ def test_baseline_nao_suprime_sufixo_apos_segmento_de_placeholder(
     assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
 
     assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
+def test_baseline_nao_suprime_sufixo_em_segundo_parametro_com_token(
+    projeto: Path, tmp_path: Path, capsys
+) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text(
+        "token=abcDEF123456789&token=AKIAZZZZZZZZZZZZZZZZ-fakeABC123456\n",
+        encoding="utf-8",
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text(
+        "token=abcDEF123456789&token=AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456\n",
+        encoding="utf-8",
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
+def test_baseline_aprova_mudanca_de_parametro_fora_do_token(
+    projeto: Path, tmp_path: Path, capsys
+) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text("token=AKIAZZZZZZZZZZZZZZZZ&page=1\n", encoding="utf-8")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text("token=AKIAZZZZZZZZZZZZZZZZ&page=2\n", encoding="utf-8")
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 0
+
+    assert capsys.readouterr().err == ""
 
 
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:

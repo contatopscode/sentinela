@@ -23,7 +23,10 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     (
         "generic-assignment",
-        re.compile(r"(?i)\b(?:api[_-]?key|secret|password)\s*[:=]\s*['\"]([^'\"]{12,})['\"]"),
+        re.compile(
+            r"(?i)\b(?:api[_-]?key|secret|password)\s*[:=]\s*"
+            r"""(?:"((?:\\.|[^"\\\n]){12,})"|'((?:\\.|[^'\\\n]){12,})')"""
+        ),
     ),
 )
 
@@ -121,7 +124,13 @@ def _placeholder_or_reference(value: str) -> bool:
 
 
 def _literal_credential(match: re.Match[str], suffix: str) -> bool:
-    quote, value = match.groups()
+    double_quoted, single_quoted, bare = match.groups()
+    if double_quoted is not None:
+        quoted, value = True, double_quoted
+    elif single_quoted is not None:
+        quoted, value = True, single_quoted
+    else:
+        quoted, value = False, bare or ""
     # Token específico (AWS, GitHub) vale como literal mesmo rodeado de símbolo
     # de referência (*, <, {, ...) ou em arquivo de código: o valor inteiro
     # precisa entrar no baseline.
@@ -130,12 +139,12 @@ def _literal_credential(match: re.Match[str], suffix: str) -> bool:
     if _placeholder_or_reference(value):
         return False
     if _CODE_SUFFIX.fullmatch(suffix):
-        if quote:
+        if quoted:
             return _FIELD_NAME.fullmatch(value) is None
         # Sem aspas em código (ex.: string de conexão), só um trecho com número.
         token = re.match(r"[A-Za-z0-9+/=-]{12,}", value)
         return token is not None and _has_digit(token.group(0))
-    return bool(quote) or _BARE_REFERENCE.match(value) is None
+    return quoted or _BARE_REFERENCE.match(value) is None
 
 
 def _sql_credential(match: re.Match[str], suffix: str) -> bool:
@@ -148,26 +157,15 @@ def _sql_credential(match: re.Match[str], suffix: str) -> bool:
     return suffix == ".sql" or _has_digit(value) or not any(char.isspace() for char in value)
 
 
-# Captura o valor inteiro de uma atribuição mesmo quando o separador da regex base
-# (&, ;, ,) ou um espaço entre aspas o cortaria; só vale com token específico
-# dentro, para o restante do valor não ficar fora do fingerprint.
-_TOKEN_LITERAL = re.compile(
-    r"(?i)(?<![A-Za-z0-9])(?:" + _LITERAL_KEYWORDS + r")(?![A-Za-z0-9])"
-    r"""\s*[:=]\s*(?:"([^"\n]{12,})"|'([^'\n]{12,})'|([^\s'"]{12,}))"""
-)
-
-
-def _high_confidence_literal(match: re.Match[str], _suffix: str) -> bool:
-    return _contains_high_confidence_secret(match.group(match.lastindex or 0))
-
-
 _LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str], str], bool]], ...] = (
     (
         "credential-literal",
         re.compile(
             r"(?i)(?<![A-Za-z0-9])(?:" + _LITERAL_KEYWORDS + r")(?![A-Za-z0-9])"
-            # Sem aspas, `;`, `,` e `&` separam o valor do próximo parâmetro.
-            r"""\s*[:=]\s*(['"])?((?(1)[^\s'"]|[^\s'",;&]){12,})"""
+            # Entre aspas, aceita espaços e aspas escapadas da própria família;
+            # sem aspas, `;`, `,` e `&` separam o valor do próximo parâmetro,
+            # mas um separador logo no início (`token=&...`) faz parte do valor.
+            r"""\s*[:=]\s*(?:"((?:\\.|[^"\\\n]){12,})"|'((?:\\.|[^'\\\n]){12,})'|([&;,]?[^\s'",;&]{12,}))"""
         ),
         _literal_credential,
     ),
@@ -181,7 +179,6 @@ _LITERAL_PATTERNS: tuple[tuple[str, re.Pattern[str], Callable[[re.Match[str], st
         ),
         _sql_credential,
     ),
-    ("credential-literal", _TOKEN_LITERAL, _high_confidence_literal),
 )
 
 
@@ -305,8 +302,9 @@ def mask_secrets(text: str) -> str:
     for label, pattern in _SECRET_PATTERNS:
 
         def replacement(match: re.Match[str], current: str = label) -> str:
-            if match.groups():
-                return match.group(0).replace(match.group(1), SECRET_MARKER)
+            value = next((group for group in match.groups() if group is not None), None)
+            if value is not None:
+                return match.group(0).replace(value, SECRET_MARKER)
             return f"[SEGREDO:{current}]"
 
         masked = pattern.sub(replacement, masked)
