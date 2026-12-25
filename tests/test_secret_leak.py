@@ -254,6 +254,88 @@ def test_chave_de_uma_linha_nao_absorve_a_chave_seguinte(tmp_path: Path) -> None
     assert antes["private-key:chaves.pem:2"] != depois["private-key:chaves.pem:2"]
 
 
+@pytest.mark.parametrize(
+    "conteudo",
+    [
+        (
+            "-----BEGIN RSA PRIVATE KEY-----QUJD"
+            "-----BEGIN RSA PRIVATE KEY-----WFlaV1VU-----END RSA PRIVATE KEY-----\n"
+        ),
+        (
+            "-----BEGIN RSA PRIVATE KEY-----QUJD"
+            "-----BEGIN RSA PRIVATE KEY-----WFlaV1VU\n-----END RSA PRIVATE KEY-----\n"
+        ),
+    ],
+)
+def test_dois_inicios_na_mesma_linha_marcam_bloco_incompleto(tmp_path: Path, conteudo: str) -> None:
+    source = tmp_path / "chaves.pem"
+    source.write_text(conteudo, encoding="utf-8")
+    warnings: list[str] = []
+
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(), warnings=warnings).run(
+        AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    )
+
+    assert [finding.id for finding in findings] == [
+        "private-key:chaves.pem:1",
+        "private-key:chaves.pem:1:2",
+    ]
+    assert len(warnings) == 1
+    assert "bloco de chave privada sem END" in warnings[0]
+
+
+def test_duas_chaves_completas_na_mesma_linha_geram_dois_achados(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "chaves.pem"
+    chave1 = "-----BEGIN RSA PRIVATE KEY-----QUJDREVGR0g=-----END RSA PRIVATE KEY-----"
+    chave2 = "-----BEGIN RSA PRIVATE KEY-----WFlaV1VU-----END RSA PRIVATE KEY-----"
+    source.write_text(chave1 + chave2 + "\n", encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    warnings: list[str] = []
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(), warnings=warnings).run(contexto)
+    antes = {finding.id: finding.fingerprint for finding in findings}
+    source.write_text(
+        chave1 + "-----BEGIN RSA PRIVATE KEY-----T1VUUkFDT1JQTw==-----END RSA PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+    depois = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    assert warnings == []
+    assert list(antes) == ["private-key:chaves.pem:1", "private-key:chaves.pem:1:2"]
+    assert antes["private-key:chaves.pem:1"] == depois["private-key:chaves.pem:1"]
+    assert antes["private-key:chaves.pem:1:2"] != depois["private-key:chaves.pem:1:2"]
+
+
+def test_inicio_depois_do_fechamento_nao_marca_bloco_anterior_incompleto(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "chaves.pem"
+    fonte = (
+        "-----BEGIN RSA PRIVATE KEY-----\nQUJD\n"
+        "-----END RSA PRIVATE KEY----- -----BEGIN RSA PRIVATE KEY-----\n"
+        "WFlaV1VU\n-----END RSA PRIVATE KEY-----\n"
+    )
+    source.write_text(fonte, encoding="utf-8")
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    warnings: list[str] = []
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(), warnings=warnings).run(contexto)
+    antes = {finding.id: finding.fingerprint for finding in findings}
+    source.write_text(fonte.replace("WFlaV1VU", "T1VUUkFDT1JQTw=="), encoding="utf-8")
+    depois = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    assert warnings == []
+    assert list(antes) == ["private-key:chaves.pem:1", "private-key:chaves.pem:3"]
+    assert antes["private-key:chaves.pem:1"] == depois["private-key:chaves.pem:1"]
+    assert antes["private-key:chaves.pem:3"] != depois["private-key:chaves.pem:3"]
+
+
 def test_impressao_digital_nao_para_em_end_de_outra_familia(tmp_path: Path) -> None:
     linhas = ["QUJDREVGR0g=\n", "-----END EC PRIVATE KEY-----\n", "WFlaV1VU\n"]
     primeiro = _chave_mutavel(tmp_path, linhas)

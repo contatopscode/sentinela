@@ -373,6 +373,40 @@ def test_cabecalho_repetido_sem_fechamento_reprova_o_gate(
     assert "SENTINELA_MAX_FILE_BYTES" in captured.err
 
 
+def test_duas_chaves_na_mesma_linha_reprova_o_gate(projeto: Path, tmp_path: Path, capsys) -> None:
+    chave1 = "-----BEGIN RSA PRIVATE KEY-----QUJDREVGR0g=-----END RSA PRIVATE KEY-----"
+    chave2 = "-----BEGIN RSA PRIVATE KEY-----WFlaV1VU-----END RSA PRIVATE KEY-----"
+    (projeto / "app.py").write_text(chave1 + chave2 + "\n", encoding="utf-8")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "app.py").write_text(
+        chave1 + "-----BEGIN RSA PRIVATE KEY-----T1VUUkFDT1JQTw==-----END RSA PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
+def test_dois_inicios_na_mesma_linha_reprova_o_gate(projeto: Path, tmp_path: Path, capsys) -> None:
+    (projeto / "app.py").write_text(
+        "-----BEGIN RSA PRIVATE KEY-----QUJD"
+        "-----BEGIN RSA PRIVATE KEY-----WFlaV1VU-----END RSA PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    captured = capsys.readouterr()
+    assert "Arquivo não lido: app.py: bloco de chave privada sem END" in captured.out
+    assert "SENTINELA_MAX_FILE_BYTES" in captured.err
+
+
 def test_chave_privada_incompleta_reprova_o_gate(projeto: Path, tmp_path: Path, capsys) -> None:
     (projeto / "app.py").write_text(
         "-----BEGIN RSA PRIVATE KEY-----\n" + "QUJD\n" * 600, encoding="utf-8"

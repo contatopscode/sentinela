@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from bisect import bisect_right
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from sentinela.analyzers.base import CommandRunner
@@ -212,65 +212,76 @@ def mask_secrets(text: str) -> str:
     return mask_text(masked)
 
 
-def _key_markers(lines: list[str]) -> tuple[dict[str, list[int]], list[int]]:
-    """Índices de END por família e de cabeçalhos, montados uma vez por arquivo."""
-    positions: dict[str, list[int]] = {}
-    headers: list[int] = []
-    for index, line in enumerate(lines):
-        if _PRIVATE_KEY_HEADER.search(line):
-            headers.append(index)
-        for match in _PRIVATE_KEY_END.finditer(line):
-            positions.setdefault(match.group(1), []).append(index)
-    return positions, headers
+@dataclass(slots=True)
+class _BlocoAberto:
+    family: str
+    line_index: int
+    start_col: int
+    header_text: str
 
 
-def _secret_material(
-    rule: str,
-    line: str,
-    lines: list[str],
-    index: int,
-    key_ends: dict[str, list[int]],
-    key_headers: list[int],
-) -> tuple[str, bool]:
-    """Material cuja troca muda a identidade do achado, e se o bloco ficou incompleto.
+def _incomplete_key_material(header_text: str) -> str:
+    marker = "bloco de chave privada sem END da mesma família em até"
+    return f"{header_text}\x00{marker} {_MAX_KEY_BLOCK_LINES} linhas"
 
-    Segredo de uma linha usa a própria linha. Chave privada é um bloco: o material
-    começa no BEGIN do cabeçalho e termina no END da mesma família (inclusive na
-    própria linha, sem incluir o que vem depois dele), senão trocar a chave mantendo
-    o cabeçalho não mudaria o achado; um END de outra família não encerra o bloco.
-    Bloco sem fechamento, com outro cabeçalho antes do END ou acima do teto não é
-    coberto: devolve o marcador de incompleto para o chamador registrar a varredura
-    incompleta, sem custo quadrático em arquivo com muitos cabeçalhos.
+
+def _key_block_material(
+    lines: list[str], start_index: int, start_col: int, end_index: int, end_col: int
+) -> str:
+    """Texto do bloco do BEGIN até o END, sem o que vem antes do BEGIN nem depois do END."""
+    if start_index == end_index:
+        return lines[start_index][start_col:end_col].strip()
+    parts = [lines[start_index][start_col:].strip()]
+    parts.extend(lines[number].strip() for number in range(start_index + 1, end_index))
+    parts.append(lines[end_index][:end_col].strip())
+    return "\n".join(parts)
+
+
+def _private_key_blocks(lines: list[str]) -> list[tuple[int, str, bool]]:
+    """Blocos de chave privada em ordem de início: (linha 1-based, material, incompleto).
+
+    Cada marcador BEGIN abre um bloco, que fecha no primeiro END da mesma família;
+    outro BEGIN antes do fechamento marca o bloco anterior como incompleto, e um
+    END posterior não fecha o bloco anterior. O material vai do BEGIN até o END,
+    sem o texto anterior ao BEGIN nem posterior ao END. Blocos com mais de
+    _MAX_KEY_BLOCK_LINES linhas também são marcados incompletos, para manter o
+    custo linear no número de marcadores mesmo com muitos cabeçalhos sem
+    fechamento.
     """
-    if rule != "private-key":
-        return line.strip(), False
-    header = _PRIVATE_KEY_HEADER.search(line)
-    if header is None:
-        return line.strip(), False
-    family = header.group(1)
-    end_marker = f"-----END {family}PRIVATE KEY-----"
-    same_line = line.find(end_marker, header.end())
-    if same_line != -1:
-        return line[header.start() : same_line + len(end_marker)].strip(), False
-    candidates = key_ends.get(family, [])
-    slot = bisect_right(candidates, index)
-    block_end = candidates[slot] if slot < len(candidates) else None
-    header_slot = bisect_right(key_headers, index)
-    nested_header = (
-        block_end is not None
-        and header_slot < len(key_headers)
-        and key_headers[header_slot] <= block_end
-    )
-    if block_end is None or nested_header or block_end - index + 1 > _MAX_KEY_BLOCK_LINES:
-        marker = "bloco de chave privada sem END da mesma família em até"
-        incomplete = f"{line[header.start() :].strip()}\x00{marker} {_MAX_KEY_BLOCK_LINES} linhas"
-        return incomplete, True
-    block = [line[header.start() :].strip()]
-    block.extend(lines[number].strip() for number in range(index + 1, block_end))
-    closing = lines[block_end]
-    close_at = closing.find(end_marker)
-    block.append(closing[: close_at + len(end_marker)].strip())
-    return "\n".join(block), False
+    blocks: list[tuple[int, str, bool]] = []
+    open_block: _BlocoAberto | None = None
+
+    def mark_incomplete(state: _BlocoAberto) -> None:
+        blocks.append((state.line_index + 1, _incomplete_key_material(state.header_text), True))
+
+    for index, line in enumerate(lines):
+        if "PRIVATE KEY" not in line:
+            continue
+        events: list[tuple[int, str, str, int]] = []
+        for match in _PRIVATE_KEY_HEADER.finditer(line):
+            events.append((match.start(), "begin", match.group(1), match.end()))
+        for match in _PRIVATE_KEY_END.finditer(line):
+            events.append((match.start(), "end", match.group(1), match.end()))
+        events.sort(key=lambda item: item[0])
+        for col, kind, family, end_col in events:
+            if kind == "begin":
+                if open_block is not None:
+                    mark_incomplete(open_block)
+                open_block = _BlocoAberto(family, index, col, line[col:end_col])
+                continue
+            if open_block is None or open_block.family != family:
+                continue
+            if index - open_block.line_index + 1 > _MAX_KEY_BLOCK_LINES:
+                mark_incomplete(open_block)
+            else:
+                material = _key_block_material(
+                    lines, open_block.line_index, open_block.start_col, index, end_col
+                )
+                blocks.append((open_block.line_index + 1, material, False))
+            open_block = None
+    if open_block is not None:
+        mark_incomplete(open_block)
+    return blocks
 
 
 class SecurityAnalyzer:
@@ -307,26 +318,43 @@ class SecurityAnalyzer:
                     f"de segredos ({type(exc).__name__})"
                 )
                 continue
-            key_ends: dict[str, list[int]] | None = None
-            key_headers: list[int] = []
-            warned_incomplete = False
-            for index, line in enumerate(lines):
-                number = index + 1
-                rule = _match_secret(line, path.suffix.lower())
-                if rule is None:
-                    continue
-                if rule == "private-key" and key_ends is None:
-                    key_ends, key_headers = _key_markers(lines)
-                material, incomplete = _secret_material(
-                    rule, line, lines, index, key_ends or {}, key_headers
+            file_findings: list[Finding] = []
+            key_blocks = _private_key_blocks(lines)
+            if any(incomplete for _, _, incomplete in key_blocks):
+                self.warnings.append(
+                    f"{AVISO_ARQUIVO_OMITIDO}{relative}: bloco de chave privada sem END "
+                    f"da mesma família em até {_MAX_KEY_BLOCK_LINES} linhas"
                 )
-                if incomplete and not warned_incomplete:
-                    warned_incomplete = True
-                    self.warnings.append(
-                        f"{AVISO_ARQUIVO_OMITIDO}{relative}: bloco de chave privada sem END "
-                        f"da mesma família em até {_MAX_KEY_BLOCK_LINES} linhas"
+            ordinals: dict[int, int] = {}
+            for start_line, material, _incomplete in key_blocks:
+                ordinals[start_line] = ordinals.get(start_line, 0) + 1
+                ordinal = ordinals[start_line]
+                identifier = f"private-key:{relative}:{start_line}"
+                if ordinal > 1:
+                    identifier += f":{ordinal}"
+                file_findings.append(
+                    Finding(
+                        id=identifier,
+                        analyzer=Analyzer.SECURITY,
+                        rule="private-key",
+                        title="Possível segredo embutido no código",
+                        file=relative,
+                        line=start_line,
+                        # Só o marcador: qualquer resto da linha pode ser pedaço do
+                        # valor (ou outro segredo) que o padrão não delimitou.
+                        evidence=SECRET_MARKER,
+                        # Hash do conteúdo: trocar a chave no mesmo local muda a
+                        # identidade do achado, sem guardar o valor em texto.
+                        fingerprint=content_fingerprint(material),
+                        raw_severity=Severity.HIGH,
                     )
-                findings.append(
+                )
+            for index, line in enumerate(lines):
+                rule = _match_secret(line, path.suffix.lower())
+                if rule is None or rule == "private-key":
+                    continue
+                number = index + 1
+                file_findings.append(
                     Finding(
                         id=f"{rule}:{relative}:{number}",
                         analyzer=Analyzer.SECURITY,
@@ -334,15 +362,13 @@ class SecurityAnalyzer:
                         title="Possível segredo embutido no código",
                         file=relative,
                         line=number,
-                        # Só o marcador: qualquer resto da linha pode ser pedaço do
-                        # valor (ou outro segredo) que o padrão não delimitou.
                         evidence=SECRET_MARKER,
-                        # Hash do conteúdo: trocar o segredo no mesmo local muda a
-                        # identidade do achado, sem guardar o valor em texto.
-                        fingerprint=content_fingerprint(material),
+                        fingerprint=content_fingerprint(line.strip()),
                         raw_severity=Severity.HIGH,
                     )
                 )
+            file_findings.sort(key=lambda item: (item.line or 0, item.id))
+            findings.extend(file_findings)
         return findings
 
     def _bandit(self, context: AnalysisContext) -> list[Finding]:
