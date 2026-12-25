@@ -122,6 +122,11 @@ def _placeholder_or_reference(value: str) -> bool:
 
 def _literal_credential(match: re.Match[str], suffix: str) -> bool:
     quote, value = match.groups()
+    # Token específico (AWS, GitHub) vale como literal mesmo rodeado de símbolo
+    # de referência (*, <, {, ...) ou em arquivo de código: o valor inteiro
+    # precisa entrar no baseline.
+    if _contains_high_confidence_secret(value):
+        return True
     if _placeholder_or_reference(value):
         return False
     if _CODE_SUFFIX.fullmatch(suffix):
@@ -135,6 +140,8 @@ def _literal_credential(match: re.Match[str], suffix: str) -> bool:
 
 def _sql_credential(match: re.Match[str], suffix: str) -> bool:
     value = match.group(1)
+    if _contains_high_confidence_secret(value):
+        return True
     if _placeholder_or_reference(value):
         return False
     # Fora de .sql, frase entre aspas sem número é prosa ("password 'must be ...'").

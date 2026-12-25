@@ -601,6 +601,10 @@ def test_mesmo_valor_reconhecido_por_duas_regras_conta_uma_vez(tmp_path: Path) -
             "token=env.AKIAZZZZZZZZZZZZZZZZ-fakeABC123456",
             "token=env.AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456",
         ),
+        (
+            "token=*AKIAZZZZZZZZZZZZZZZZ-fakeABC123456",
+            "token=*AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456",
+        ),
     ],
 )
 def test_segmento_de_placeholder_nao_esconde_valor_com_chave_aws(
