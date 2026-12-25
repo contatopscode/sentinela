@@ -223,6 +223,20 @@ def test_mask_text_hides_sk_tokens_but_not_short_names() -> None:
     assert mask_text("sk-learn") == "sk-learn"
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'password="abcDEF123456\" TOPSECRET987654"',
+        r"password='abcDEF123456\' TOPSECRET987654'",
+    ],
+)
+def test_mask_text_handles_escaped_quotes(text: str) -> None:
+    masked = mask_text(text)
+
+    assert "TOPSECRET987654" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+
+
 def test_cache_reuses_decision_and_remaps_finding_id(tmp_path: Path) -> None:
     class CountingClassifier:
         name = "counting"

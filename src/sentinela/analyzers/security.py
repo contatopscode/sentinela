@@ -264,7 +264,13 @@ _KEYWORD = (
     r"(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|pwd|token"
     r"|senha|credencial|credential)[\w.-]{0,64}"
 )
-_QUOTED = r"\"[^\"\n]*\"|'[^'\n]*'|`[^`\n]*`"
+# Aspas da mesma família, com escapes (barra invertida antes da aspa ou da barra):
+# uma aspa escapada não encerra o valor, então o sufixo depois dela também é mascarado.
+_QUOTED = (
+    r'"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|`(?:\\.|[^`\\\n])*`"
+)
 # Fecha aspas e colchetes em volta do nome: "password": x, environ["TOKEN"] = x.
 _AFTER_KEYWORD = r"[\"'`\]]{0,2}"
 
@@ -280,14 +286,21 @@ _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
         rf"({_QUOTED}|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"
     ),
     # Valor entre aspas sem separador ("hardcoded password 'valor'").
-    re.compile(rf"(?i){_KEYWORD}[^\n:='\"]{{0,20}}['\"]([^'\"\n]{{8,}})['\"]"),
+    re.compile(
+        rf"(?i){_KEYWORD}[^\n:='\"]{{0,20}}"
+        r"""(?:"((?:\\.|[^"\\\n]){8,})"|'((?:\\.|[^'\\\n]){8,})')"""
+    ),
 )
 
 
 def _mask_value(match: re.Match[str]) -> str:
     """Troca só o trecho do valor; um replace apagaria repetições fora dele."""
     whole, offset = match.group(0), match.start()
-    return whole[: match.start(1) - offset] + SECRET_MARKER + whole[match.end(1) - offset :]
+    for group in range(1, (match.lastindex or 0) + 1):
+        start, end = match.span(group)
+        if start != -1:
+            return whole[: start - offset] + SECRET_MARKER + whole[end - offset :]
+    return whole
 
 
 def mask_secrets(text: str) -> str:

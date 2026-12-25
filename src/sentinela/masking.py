@@ -16,7 +16,8 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "credential_assignment",
         re.compile(
-            r"(?i)(\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*['\"])([^'\"]{8,})(['\"])",
+            r"(?i)(\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*)"
+            r"""(?:"((?:\\.|[^"\\\n]){8,})"|'((?:\\.|[^'\\\n]){8,})')"""
         ),
     ),
     ("jwt", re.compile(r"\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\b")),
@@ -24,12 +25,18 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _mask_assignment(match: re.Match[str]) -> str:
+    """Mantém as aspas em volta do marcador, inclusive com aspas escapadas."""
+    quote = '"' if match.group(2) is not None else "'"
+    return f"{match.group(1)}{quote}[SEGREDO:mascarado]{quote}"
+
+
 def mask_text(value: str, max_chars: int = 1000) -> str:
     """Mascara credenciais conhecidas e limita o texto que pode ir a um modelo."""
     masked = value
     for label, pattern in _PATTERNS:
         if label == "credential_assignment":
-            masked = pattern.sub(r"\1[SEGREDO:mascarado]\3", masked)
+            masked = pattern.sub(_mask_assignment, masked)
         else:
 
             def replacement(match: re.Match[str], current_label: str = label) -> str:
