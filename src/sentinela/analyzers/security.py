@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from bisect import bisect_left
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -95,10 +94,22 @@ def _has_placeholder_hint(value: str) -> bool:
     return False
 
 
+def _contains_high_confidence_secret(value: str) -> bool:
+    """Token reconhecido por padrão específico (AWS, GitHub) dentro do valor."""
+    return any(
+        pattern.search(value)
+        for rule, pattern in _SECRET_PATTERNS
+        if rule in {"aws-access-key", "github-token"}
+    )
+
+
 def _placeholder_or_reference(value: str) -> bool:
     lowered = value.lower()
+    # Um valor que carrega token específico (mesmo com segmento fake/example)
+    # não é placeholder: o resto do valor também precisa entrar no baseline.
+    placeholder = _has_placeholder_hint(value) and not _contains_high_confidence_secret(value)
     return (
-        _has_placeholder_hint(value)
+        placeholder
         or _ENVIRONMENT_PLACEHOLDER.fullmatch(value) is not None
         or _REFERENCE.match(value) is not None
         or _CONSTANT_NAME.fullmatch(value) is not None
@@ -169,31 +180,50 @@ def _match_secrets(line: str, suffix: str) -> list[tuple[str, str]]:
     accepted: dict[str, list[tuple[int, int]]] = {}
     found: list[tuple[str, str]] = []
 
-    def add(rule: str, match: re.Match[str]) -> None:
-        if rule == "private-key":
-            return
-        text = match.group(match.lastindex or 0)
-        start, end = match.span()
-        spans = accepted.setdefault(text, [])
-        if not spans or start >= spans[-1][1]:
-            spans.append((start, end))
-        else:
-            index = bisect_left(spans, (start, end))
-            overlaps = (index > 0 and spans[index - 1][1] > start) or (
-                index < len(spans) and spans[index][0] < end
-            )
-            if overlaps:
-                return
-            spans.insert(index, (start, end))
-        found.append((rule, text))
+    def merge_spans(
+        first: list[tuple[int, int]], second: list[tuple[int, int]]
+    ) -> list[tuple[int, int]]:
+        merged: list[tuple[int, int]] = []
+        left = right = 0
+        while left < len(first) and right < len(second):
+            if first[left][0] <= second[right][0]:
+                merged.append(first[left])
+                left += 1
+            else:
+                merged.append(second[right])
+                right += 1
+        merged.extend(first[left:])
+        merged.extend(second[right:])
+        return merged
+
+    def add_rule(rule: str, matches: list[re.Match[str]]) -> None:
+        # Cada padrão já entrega as correspondências em ordem de posição; os
+        # spans deste texto são comparados com os já aceitos andando um cursor
+        # uma vez só e fundidos por merge linear (sem inserção no meio de lista).
+        cursors: dict[str, int] = {}
+        new_spans: dict[str, list[tuple[int, int]]] = {}
+        for match in matches:
+            text = match.group(match.lastindex or 0)
+            start, end = match.span()
+            previous = accepted.get(text, [])
+            index = cursors.get(text, 0)
+            while index < len(previous) and previous[index][1] <= start:
+                index += 1
+            cursors[text] = index
+            if index < len(previous) and previous[index][0] < end:
+                continue
+            new_spans.setdefault(text, []).append((start, end))
+            found.append((rule, text))
+        for text, spans in new_spans.items():
+            previous = accepted.get(text, [])
+            accepted[text] = merge_spans(previous, spans) if previous else spans
 
     for rule, pattern in _SECRET_PATTERNS:
-        for match in pattern.finditer(line):
-            add(rule, match)
+        if rule == "private-key":
+            continue
+        add_rule(rule, list(pattern.finditer(line)))
     for rule, pattern, is_literal in _LITERAL_PATTERNS:
-        for match in pattern.finditer(line):
-            if is_literal(match, suffix):
-                add(rule, match)
+        add_rule(rule, [match for match in pattern.finditer(line) if is_literal(match, suffix)])
     return found
 
 

@@ -587,6 +587,62 @@ def test_mesmo_valor_reconhecido_por_duas_regras_conta_uma_vez(tmp_path: Path) -
 
 
 @pytest.mark.parametrize(
+    ("antes", "depois"),
+    [
+        (
+            "token=AKIAZZZZZZZZZZZZZZZZ-fakeABC123456",
+            "token=AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456",
+        ),
+        (
+            "token=example-AKIAZZZZZZZZZZZZZZZZ-abcDEF123456",
+            "token=example-AKIAZZZZZZZZZZZZZZZZ-changedXYZ123456",
+        ),
+    ],
+)
+def test_segmento_de_placeholder_nao_esconde_valor_com_chave_aws(
+    tmp_path: Path, antes: str, depois: str
+) -> None:
+    source = tmp_path / "prod.env"
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    source.write_text(antes + "\n", encoding="utf-8")
+    inicial = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+    source.write_text(depois + "\n", encoding="utf-8")
+    alterado = {
+        finding.id: finding.fingerprint
+        for finding in SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    }
+
+    aws = "aws-access-key:prod.env:1"
+    literal = "credential-literal:prod.env:1"
+    assert sorted(inicial) == [aws, literal]
+    assert sorted(alterado) == sorted(inicial)
+    assert inicial[aws] == alterado[aws]
+    assert inicial[literal] != alterado[literal]
+
+
+def test_valores_repetidos_e_intercalados_na_mesma_linha_geram_todos_os_achados(
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "prod.env"
+    source.write_text(
+        'token=abcDEF123456789 password="abcDEF123456789" ' * 2 + "\n",
+        encoding="utf-8",
+    )
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    findings = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+
+    assert [finding.id for finding in findings] == [
+        "credential-literal:prod.env:1",
+        "credential-literal:prod.env:1:2",
+        "generic-assignment:prod.env:1",
+        "generic-assignment:prod.env:1:2",
+    ]
+
+
+@pytest.mark.parametrize(
     ("name", "line", "pieces"),
     [
         ("prod.env", "DB_PASSWORD=abcdefgh1234_xyz9876", ("abcdefgh1234", "xyz9876")),

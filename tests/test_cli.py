@@ -604,6 +604,34 @@ def test_baseline_nao_suprime_resto_de_atribuicao_com_chave_aws(
     assert capsys.readouterr().err == _MENSAGEM_DO_GATE
 
 
+@pytest.mark.parametrize(
+    ("antes", "depois"),
+    [
+        (
+            "token=AKIAZZZZZZZZZZZZZZZZ-fakeABC123456",
+            "token=AKIAZZZZZZZZZZZZZZZZ-fakeXYZ123456",
+        ),
+        (
+            "token=example-AKIAZZZZZZZZZZZZZZZZ-abcDEF123456",
+            "token=example-AKIAZZZZZZZZZZZZZZZZ-changedXYZ123456",
+        ),
+    ],
+)
+def test_baseline_nao_suprime_sufixo_apos_segmento_de_placeholder(
+    projeto: Path, tmp_path: Path, capsys, antes: str, depois: str
+) -> None:
+    (projeto / "app.py").unlink()
+    (projeto / "prod.env").write_text(antes + "\n", encoding="utf-8")
+    destino = tmp_path / "base.json"
+    _gravar_baseline(projeto, destino)
+    capsys.readouterr()
+    (projeto / "prod.env").write_text(depois + "\n", encoding="utf-8")
+
+    assert main(["review", str(projeto), "--fail-on", "high", "--baseline", str(destino)]) == 1
+
+    assert capsys.readouterr().err == _MENSAGEM_DO_GATE
+
+
 def test_falso_positivo_nao_reprova(projeto: Path, capsys) -> None:
     (projeto / "app.py").unlink()
     (projeto / "tests").mkdir()
