@@ -117,21 +117,28 @@ def is_script_source(path: Path) -> bool:
     return path.suffix in SCRIPT_SUFFIXES
 
 
+_BINARY_PROBE_BYTES = 8192
+
+
 def _text_file_issue(path: Path, *, max_bytes: int) -> str | None:
     """Motivo para o arquivo não ser lido como texto; None quando é texto legível.
 
     Binário (`_BINARY_ISSUE`) é política de sempre; os demais motivos (limite de
     tamanho e erro de leitura) deixam a varredura incompleta e são registrados.
+    Em arquivo acima do limite, a amostra de byte nulo vai até o limite de leitura,
+    em vez dos primeiros 8192 bytes, para não confundir binário grande com texto.
     """
     try:
+        size = path.stat().st_size
+        probe = max_bytes if size > max_bytes else _BINARY_PROBE_BYTES
         with path.open("rb") as handle:
-            chunk = handle.read(8192)
-        if b"\x00" in chunk:
-            return _BINARY_ISSUE
-        if path.stat().st_size > max_bytes:
-            return f"acima do limite de {max_bytes} bytes"
+            chunk = handle.read(probe)
     except OSError as exc:
         return f"erro de leitura ({type(exc).__name__})"
+    if b"\x00" in chunk:
+        return _BINARY_ISSUE
+    if size > max_bytes:
+        return f"acima do limite de {max_bytes} bytes"
     return None
 
 

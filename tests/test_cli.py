@@ -296,8 +296,9 @@ def test_arquivo_omitido_reprova_o_gate(
 def test_binario_grande_nao_reprova_o_gate(
     projeto: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ) -> None:
-    (projeto / "grande.bin").write_bytes(b"\x00" + b"x" * 2048)
-    monkeypatch.setenv("SENTINELA_MAX_FILE_BYTES", "1024")
+    # Byte nulo depois dos primeiros 8192 bytes, mas dentro do limite de leitura.
+    (projeto / "grande.bin").write_bytes(b"x" * 9000 + b"\x00" + b"y" * 2000)
+    monkeypatch.setenv("SENTINELA_MAX_FILE_BYTES", "10000")
     destino = tmp_path / "base.json"
     _gravar_baseline(projeto, destino)
     capsys.readouterr()

@@ -12,7 +12,7 @@ import pytest
 from sentinela.analyzers.security import SecurityAnalyzer
 from sentinela.classify.openai_classifier import DecisionBatch, OpenAIClassifier
 from sentinela.collector import AnalysisContext
-from sentinela.models import Analyzer, Decision, Report, Severity
+from sentinela.models import Analyzer, Decision, Finding, Report, Severity
 from sentinela.report import json_out, markdown, sarif
 
 SEGREDO = "sup3rs3cr3tvalue"
@@ -135,6 +135,40 @@ def test_achado_de_segredo_continua_sendo_reportado(tmp_path: Path) -> None:
     assert finding.analyzer is Analyzer.SECURITY
     assert finding.raw_severity is Severity.HIGH
     assert finding.file == "app.py"
+
+
+def _chave_mutavel(tmp_path: Path, linhas: list[str]) -> Finding:
+    source = tmp_path / "chave.pem"
+    source.write_text(
+        "-----BEGIN RSA PRIVATE KEY-----\n" + "".join(linhas) + "-----END RSA PRIVATE KEY-----\n",
+        encoding="utf-8",
+    )
+    contexto = AnalysisContext(root=tmp_path, python_files=(), text_files=(source,))
+    (finding,) = SecurityAnalyzer(runner=_runner_com_bandit()).run(contexto)
+    return finding
+
+
+def test_impressao_digital_cobre_chave_privada_acima_de_512_linhas(tmp_path: Path) -> None:
+    linhas = [f"LINHA{numero:04d}\n" for numero in range(600)]
+    primeiro = _chave_mutavel(tmp_path, linhas)
+    trocadas = list(linhas)
+    trocadas[590] = "LINHA_TROCADA\n"
+    segundo = _chave_mutavel(tmp_path, trocadas)
+
+    assert primeiro.id == segundo.id == "private-key:chave.pem:1"
+    assert primeiro.fingerprint != segundo.fingerprint
+    assert "LINHA0590" not in primeiro.fingerprint
+
+
+def test_impressao_digital_nao_para_em_end_de_outra_familia(tmp_path: Path) -> None:
+    linhas = ["QUJDREVGR0g=\n", "-----END EC PRIVATE KEY-----\n", "WFlaV1VU\n"]
+    primeiro = _chave_mutavel(tmp_path, linhas)
+    trocadas = list(linhas)
+    trocadas[2] = "T1VUUkFDT1JQTw==\n"
+    segundo = _chave_mutavel(tmp_path, trocadas)
+
+    assert primeiro.id == segundo.id == "private-key:chave.pem:1"
+    assert primeiro.fingerprint != segundo.fingerprint
 
 
 def test_impressao_digital_cobre_corpo_de_chave_privada(tmp_path: Path) -> None:

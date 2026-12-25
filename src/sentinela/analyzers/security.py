@@ -150,8 +150,7 @@ def _match_secret(line: str, suffix: str) -> str | None:
 
 
 SECRET_MARKER = "[SEGREDO:mascarado]"
-_PRIVATE_KEY_END = re.compile(r"-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
-_MAX_KEY_BLOCK_LINES = 512
+_PRIVATE_KEY_HEADER = re.compile(r"-----BEGIN ((?:RSA |EC |OPENSSH )?)PRIVATE KEY-----")
 
 # Mensagem de ferramenta externa é texto livre, e aqui mascarar demais é melhor do
 # que vazar. A palavra-chave vale no meio ou no fim de um identificador composto
@@ -212,16 +211,20 @@ def _secret_material(rule: str, line: str, lines: list[str], index: int) -> str:
     """Texto cuja troca muda a identidade do achado, sem guardar o segredo.
 
     Segredo de uma linha usa a própria linha. Chave privada é um bloco: o corpo
-    também entra, senão trocar a chave mantendo o cabeçalho não mudaria o achado.
-    O bloco é limitado em linhas para não varrer o arquivo inteiro a cada cabeçalho.
+    inteiro entra, até o END da mesma família do cabeçalho (ou até o fim do
+    arquivo se o bloco não fechar), senão trocar a chave mantendo o cabeçalho não
+    mudaria o achado; um END de outra família não encerra o bloco.
     """
     if rule != "private-key":
         return line.strip()
+    header = _PRIVATE_KEY_HEADER.search(line)
+    if header is None:
+        return line.strip()
+    end_marker = f"-----END {header.group(1)}PRIVATE KEY-----"
     block = [line.strip()]
-    limit = min(len(lines), index + _MAX_KEY_BLOCK_LINES)
-    for following in lines[index + 1 : limit]:
+    for following in lines[index + 1 :]:
         block.append(following.strip())
-        if _PRIVATE_KEY_END.search(following):
+        if end_marker in following:
             break
     return "\n".join(block)
 

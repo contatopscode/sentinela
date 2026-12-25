@@ -76,6 +76,29 @@ def test_oversized_binary_is_not_recorded_as_omitted(tmp_path: Path) -> None:
     assert context.omitted_files == ()
 
 
+def test_oversized_binary_with_late_nul_is_not_omitted(tmp_path: Path) -> None:
+    _write(tmp_path, "ok.txt", "texto\n")
+    # Byte nulo depois dos primeiros 8192 bytes, mas dentro do limite de leitura.
+    (tmp_path / "grande.bin").write_bytes(b"a" * 9000 + b"\x00" + b"b" * 2000)
+
+    context = collect_context(tmp_path, max_file_bytes=10_000)
+
+    assert {path.name for path in context.text_files} == {"ok.txt"}
+    assert context.omitted_files == ()
+
+
+def test_oversized_file_without_nul_in_read_limit_counts_as_omitted(tmp_path: Path) -> None:
+    _write(tmp_path, "ok.txt", "texto\n")
+    # O byte nulo fica além do limite de leitura: o arquivo é tratado como texto
+    # omitido (fail-closed) até o próximo limite configurado.
+    (tmp_path / "grande.bin").write_bytes(b"a" * 1030 + b"\x00" + b"b" * 1000)
+
+    context = collect_context(tmp_path, max_file_bytes=1024)
+
+    assert {path.name for path in context.text_files} == {"ok.txt"}
+    assert context.omitted_files == ("grande.bin: acima do limite de 1024 bytes",)
+
+
 def test_unreadable_directory_is_recorded_as_omitted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
