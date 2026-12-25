@@ -56,6 +56,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 - A repetição da suíte QA para caçar teste instável roda só com o tempo restante da etapa, e não com um timeout inteiro novo.
 - `sentinela` sem comando mostra o uso e sai com código 2, em vez de imprimir nada e parecer que a revisão foi feita.
 - Analisador desconhecido vira mensagem de erro, e não `KeyError` cru.
+- O mascaramento de texto livre tratava a aspa escapada como fechamento: em `password="abcDEF123456\" sufixo"`, o sufixo depois da aspa escapada ficava exposto no título de achado SARIF e no texto enviado ao classificador. Agora aspas escapadas da mesma família (duplas, simples e crase) fazem parte do valor, e a regra sem separador ("hardcoded password 'valor'") também mascara o valor completo.
 
 ## [0.2.0] - 2026-11-20
 
