@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import math
 import re
+from functools import partial
 
 from sentinela.models import Finding
+
+SECRET_MARKER = "[SEGREDO:mascarado]"
 
 _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -37,16 +40,83 @@ def _mask_assignment(match: re.Match[str]) -> str:
         # O mínimo conta caracteres brutos: uma sequência escapada ocupa dois.
         if end - start < 8:
             return match.group(0)
-        return f"{match.group(1)}{quote}[SEGREDO:mascarado]{quote}"
+        return f"{match.group(1)}{quote}{SECRET_MARKER}{quote}"
     rest_start, rest_end = match.span(6)
     if rest_start == -1 or rest_end - rest_start < 8:
         return match.group(0)
-    return f"{match.group(1)}{match.group(5)}[SEGREDO:mascarado]"
+    return f"{match.group(1)}{match.group(5)}{SECRET_MARKER}"
+
+
+# Mensagem de ferramenta externa é texto livre, e aqui mascarar demais é melhor do
+# que vazar. A palavra-chave vale no meio ou no fim de um identificador composto
+# (DB_PASSWORD, AWS_SECRET_ACCESS_KEY, secret_key), por isso não há \b antes dela.
+# Os quantificadores têm teto: a mensagem pode refletir o repositório analisado, e
+# repetições abertas custam tempo quadrático em texto longo.
+_KEYWORD = (
+    r"(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|pwd|token"
+    r"|senha|credencial|credential)[\w.-]{0,64}"
+)
+# Aspas da mesma família, com escapes (barra invertida antes da aspa ou da barra):
+# uma aspa escapada não encerra o valor, então o sufixo depois dela também é mascarado.
+_QUOTED = (
+    r'"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|`(?:\\.|[^`\\\n])*`"
+)
+# Fecha aspas e colchetes em volta do nome: "password": x, environ["TOKEN"] = x,
+# ou o nome entre crases/aspas antes do valor ("hardcoded `password` `valor`").
+_AFTER_KEYWORD = r"[\"'`\]]{0,2}"
+
+_FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
+    # Atribuição com "=": qualquer valor, de qualquer tamanho; aspas sem fechamento
+    # mascaram o resto da linha, já que a mensagem externa pode vir truncada.
+    re.compile(
+        rf"""(?i){_KEYWORD}{_AFTER_KEYWORD}\s{{0,64}}(?::=|=>|={{1,3}})\s{{0,64}}({_QUOTED}|["'`][^\n]*|\S+)"""
+    ),
+    # Com ":" ou palavras no meio ("senha fixa: valor"): prosa curta como
+    # "password: use env" continua legível; dígito, 8+ caracteres ou fim de texto não.
+    re.compile(
+        rf"""(?i){_KEYWORD}{_AFTER_KEYWORD}(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"""
+        rf"""({_QUOTED}|["'`][^\n]*|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"""
+    ),
+    # Valor entre aspas sem separador ("hardcoded password 'valor'"), fechadas ou
+    # sem fechamento (o resto da linha é mascarado); o trecho antes do valor não
+    # pode consumir a aspa de abertura, e aspas em volta do nome são consumidas por
+    # _AFTER_KEYWORD. O mínimo de 8 caracteres brutos depois da aspa é checado em
+    # _mask_value: uma sequência escapada ocupa dois, não um.
+    re.compile(
+        rf"""(?i){_KEYWORD}{_AFTER_KEYWORD}[^\n:='`"]{{0,20}}"""
+        r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`((?:\\.|[^`\\\n])*)`|["'`]([^\n]*))"""
+    ),
+)
+_FREE_TEXT_MIN_CHARS: tuple[int, ...] = (0, 0, 8)
+
+
+def _mask_value(match: re.Match[str], min_chars: int = 0) -> str:
+    """Troca só o trecho do valor; um replace apagaria repetições fora dele."""
+    whole, offset = match.group(0), match.start()
+    for group in range(1, (match.lastindex or 0) + 1):
+        start, end = match.span(group)
+        if start == -1:
+            continue
+        # O mínimo conta caracteres brutos: uma sequência escapada ocupa dois.
+        if end - start < min_chars:
+            return whole
+        return whole[: start - offset] + SECRET_MARKER + whole[end - offset :]
+    return whole
+
+
+def mask_free_text(text: str) -> str:
+    """Mascara atribuições e valores entre aspas em texto livre, de qualquer origem."""
+    masked = text
+    for pattern, min_chars in zip(_FREE_TEXT_SECRETS, _FREE_TEXT_MIN_CHARS, strict=True):
+        masked = pattern.sub(partial(_mask_value, min_chars=min_chars), masked)
+    return masked
 
 
 def mask_text(value: str, max_chars: int = 1000) -> str:
     """Mascara credenciais conhecidas e limita o texto que pode ir a um modelo."""
-    masked = value
+    masked = mask_free_text(value)
     for label, pattern in _PATTERNS:
         if label == "credential_assignment":
             masked = pattern.sub(_mask_assignment, masked)

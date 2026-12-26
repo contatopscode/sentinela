@@ -71,6 +71,28 @@ def test_titulo_do_bandit_nao_carrega_o_valor(tmp_path: Path) -> None:
     assert "[SEGREDO" in finding.title
 
 
+def test_titulo_do_bandit_mascara_valor_sem_separador(tmp_path: Path) -> None:
+    source = tmp_path / "app.py"
+    source.write_text("x = 1\n", encoding="utf-8")
+    payload = {
+        "results": [
+            {
+                "test_id": "B105",
+                "issue_text": "hardcoded `password` `abcDEF123456` done",
+                "issue_severity": "LOW",
+                "filename": str(source),
+                "line_number": 1,
+            }
+        ],
+    }
+
+    findings = SecurityAnalyzer(runner=_runner_com_bandit(payload)).run(_contexto(tmp_path, source))
+    finding = next(item for item in findings if item.rule == "B105")
+
+    assert "abcDEF123456" not in finding.title
+    assert "[SEGREDO:mascarado]" in finding.title
+
+
 def test_nenhum_formato_de_relatorio_exibe_o_segredo(tmp_path: Path) -> None:
     source = tmp_path / "app.py"
     source.write_text('DB_PASSWORD = "' + SEGREDO + '"\n', encoding="utf-8")

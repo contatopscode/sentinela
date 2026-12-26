@@ -6,7 +6,6 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 from pathlib import Path
 
 from sentinela.analyzers.base import CommandRunner
@@ -15,7 +14,7 @@ from sentinela.analyzers.dependencies import audit_dependencies
 from sentinela.collector import AnalysisContext
 from sentinela.fingerprint import content_fingerprint
 from sentinela.guardrails import AVISO_ARQUIVO_OMITIDO
-from sentinela.masking import mask_text
+from sentinela.masking import SECRET_MARKER, mask_free_text, mask_text
 from sentinela.models import Analyzer, Finding, Severity
 
 _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -249,68 +248,11 @@ def _match_secrets(line: str, suffix: str) -> list[tuple[str, str]]:
     return found
 
 
-SECRET_MARKER = "[SEGREDO:mascarado]"
 _PRIVATE_KEY_HEADER = re.compile(r"-----BEGIN ((?:RSA |EC |OPENSSH )?)PRIVATE KEY-----")
 _PRIVATE_KEY_END = re.compile(r"-----END ((?:RSA |EC |OPENSSH )?)PRIVATE KEY-----")
 # Chave privada costuma ter poucas dezenas de linhas; o teto limita o custo por
 # bloco e, quando estourado, a varredura é marcada como incompleta (fail-closed).
 _MAX_KEY_BLOCK_LINES = 512
-
-# Mensagem de ferramenta externa é texto livre, e aqui mascarar demais é melhor do
-# que vazar. A palavra-chave vale no meio ou no fim de um identificador composto
-# (DB_PASSWORD, AWS_SECRET_ACCESS_KEY, secret_key), por isso não há `\b` antes dela.
-# Os quantificadores têm teto: a mensagem pode refletir o repositório analisado, e
-# repetições abertas custam tempo quadrático em texto longo.
-_KEYWORD = (
-    r"(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|pwd|token"
-    r"|senha|credencial|credential)[\w.-]{0,64}"
-)
-# Aspas da mesma família, com escapes (barra invertida antes da aspa ou da barra):
-# uma aspa escapada não encerra o valor, então o sufixo depois dela também é mascarado.
-_QUOTED = (
-    r'"(?:\\.|[^"\\\n])*"'
-    r"|'(?:\\.|[^'\\\n])*'"
-    r"|`(?:\\.|[^`\\\n])*`"
-)
-# Fecha aspas e colchetes em volta do nome: "password": x, environ["TOKEN"] = x.
-_AFTER_KEYWORD = r"[\"'`\]]{0,2}"
-
-_FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
-    # Atribuição com "=": qualquer valor, de qualquer tamanho; aspas sem fechamento
-    # mascaram o resto da linha, já que a mensagem externa pode vir truncada.
-    re.compile(
-        rf"""(?i){_KEYWORD}{_AFTER_KEYWORD}\s{{0,64}}(?::=|=>|={{1,3}})\s{{0,64}}({_QUOTED}|["'`][^\n]*|\S+)"""
-    ),
-    # Com ":" ou palavras no meio ("senha fixa: valor"): prosa curta como
-    # "password: use env" continua legível; dígito, 8+ caracteres ou fim de texto não.
-    re.compile(
-        rf"(?i){_KEYWORD}{_AFTER_KEYWORD}(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"
-        rf"""({_QUOTED}|["'`][^\n]*|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"""
-    ),
-    # Valor entre aspas sem separador ("hardcoded password 'valor'"), fechadas ou
-    # sem fechamento (o resto da linha é mascarado); o trecho antes do valor não
-    # pode consumir a aspa de abertura. O mínimo de 8 caracteres brutos depois da
-    # aspa é checado em _mask_value: uma sequência escapada ocupa dois, não um.
-    re.compile(
-        rf"""(?i){_KEYWORD}[^\n:='"`]{{0,20}}"""
-        r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`((?:\\.|[^`\\\n])*)`|["'`]([^\n]*))"""
-    ),
-)
-_FREE_TEXT_MIN_CHARS: tuple[int, ...] = (0, 0, 8)
-
-
-def _mask_value(match: re.Match[str], min_chars: int = 0) -> str:
-    """Troca só o trecho do valor; um replace apagaria repetições fora dele."""
-    whole, offset = match.group(0), match.start()
-    for group in range(1, (match.lastindex or 0) + 1):
-        start, end = match.span(group)
-        if start == -1:
-            continue
-        # O mínimo conta caracteres brutos: uma sequência escapada ocupa dois.
-        if end - start < min_chars:
-            return whole
-        return whole[: start - offset] + SECRET_MARKER + whole[end - offset :]
-    return whole
 
 
 def mask_secrets(text: str) -> str:
@@ -319,9 +261,7 @@ def mask_secrets(text: str) -> str:
     As regras do analisador cobrem formas que o mascaramento genérico não pega,
     e o texto de ferramentas externas pode trazer o valor junto da descrição.
     """
-    masked = text
-    for pattern, min_chars in zip(_FREE_TEXT_SECRETS, _FREE_TEXT_MIN_CHARS, strict=True):
-        masked = pattern.sub(partial(_mask_value, min_chars=min_chars), masked)
+    masked = mask_free_text(text)
     for label, pattern in _SECRET_PATTERNS:
 
         def replacement(match: re.Match[str], current: str = label) -> str:

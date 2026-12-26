@@ -254,11 +254,46 @@ def test_mask_text_masks_unclosed_quotes(text: str) -> None:
 
 
 def test_mask_text_counts_escaped_sequences_as_two_raw_characters() -> None:
-    masked = mask_text(r'password="ab\\cdef"')
+    masked = mask_text(r"hardcoded password 'ab\\cdef'")
 
     assert r"ab\\cdef" not in masked
     assert "[SEGREDO:mascarado]" in masked
-    assert mask_text(r'password="ab\cdef"') == r'password="ab\cdef"'
+    assert mask_text(r"hardcoded password 'ab\cdef'") == r"hardcoded password 'ab\cdef'"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hardcoded password `abcDEF123456` done",
+        "hardcoded password 'abcDEF123456' done",
+        'hardcoded "password" "abcDEF123456" done',
+        "hardcoded `password` `abcDEF123456` done",
+    ],
+)
+def test_mask_text_masks_value_without_separator(text: str) -> None:
+    masked = mask_text(text)
+
+    assert "abcDEF123456" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+    assert "done" in masked
+
+
+def test_mask_finding_masks_value_without_separator() -> None:
+    original = _finding(evidence="hardcoded password `abcDEF123456` done").model_copy(
+        update={"title": "hardcoded `password` `abcDEF123456` done"}
+    )
+    masked = mask_finding(original)
+
+    assert "abcDEF123456" not in masked.title
+    assert "abcDEF123456" not in masked.evidence
+    assert "[SEGREDO:mascarado]" in masked.title
+    assert "[SEGREDO:mascarado]" in masked.evidence
+
+
+def test_mask_text_keeps_short_backtick_prose() -> None:
+    text = "hardcoded password `short` follow the setup instructions"
+
+    assert mask_text(text) == text
 
 
 def test_cache_reuses_decision_and_remaps_finding_id(tmp_path: Path) -> None:
