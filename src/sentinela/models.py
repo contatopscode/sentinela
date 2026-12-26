@@ -35,6 +35,7 @@ class Finding(BaseModel):
     # Identidade de conteúdo para o baseline: hash, nunca texto bruto do achado.
     # Fica fora das saídas (JSON, SARIF) para não mudar o contrato do relatório.
     fingerprint: str = Field(default="", exclude=True)
+    source: str = Field(default="", exclude=True)
     raw_severity: Severity
 
 
