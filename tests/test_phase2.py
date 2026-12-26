@@ -273,6 +273,10 @@ def test_mask_text_counts_escaped_sequences_as_two_raw_characters() -> None:
         "hardcoded password'abcDEF123456' done",
         "hardcoded `password ` `abcDEF123456` done",
         "hardcoded ```password``` ```abcDEF123456``` done",
+        "hardcoded `password `: `abcDEF123456` done",
+        "hardcoded `password ` = `abcDEF123456` done",
+        'hardcoded "password ": "abcDEF123456" done',
+        "User's password'abcDEF123456' done",
     ],
 )
 def test_mask_text_masks_value_without_separator(text: str) -> None:
@@ -283,21 +287,31 @@ def test_mask_text_masks_value_without_separator(text: str) -> None:
     assert "done" in masked
 
 
-def test_mask_text_masks_unclosed_triple_backticks_without_separator() -> None:
-    masked = mask_text("hardcoded password ```abcDEF123456")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hardcoded password ```abcDEF123456",
+        "hardcoded password ```abc``DEF123456 done",
+        "password: ```abc``DEF123456 done",
+        "password = ```abc``DEF123456 done",
+    ],
+)
+def test_mask_text_masks_unclosed_triple_backticks_without_separator(text: str) -> None:
+    masked = mask_text(text)
 
-    assert "abcDEF123456" not in masked
+    assert "abc" not in masked
+    assert "DEF123456" not in masked
     assert "[SEGREDO:mascarado]" in masked
 
 
 def test_mask_finding_masks_value_without_separator() -> None:
-    original = _finding(evidence="hardcoded password`abcDEF123456` done").model_copy(
-        update={"title": "hardcoded `password` `abcDEF123456` done"}
+    original = _finding(evidence="password: ```abc``DEF123456 done").model_copy(
+        update={"title": "hardcoded `password `: `abcDEF123456` done"}
     )
     masked = mask_finding(original)
 
     assert "abcDEF123456" not in masked.title
-    assert "abcDEF123456" not in masked.evidence
+    assert "DEF123456" not in masked.evidence
     assert "[SEGREDO:mascarado]" in masked.title
     assert "[SEGREDO:mascarado]" in masked.evidence
 
@@ -308,6 +322,10 @@ def test_mask_finding_masks_value_without_separator() -> None:
         "hardcoded password `short` follow the setup instructions",
         "hardcoded password`short` follow the setup instructions",
         "hardcoded password ```short``` follow the setup instructions",
+        "hardcoded `password` follow the setup",
+        "hardcoded `password ` follow the setup",
+        'hardcoded "password" follow the setup',
+        "hardcoded `password `: use env",
     ],
 )
 def test_mask_text_keeps_short_backtick_prose(text: str) -> None:

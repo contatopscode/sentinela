@@ -62,45 +62,53 @@ _QUOTED = (
     r'"(?:\\.|[^"\\\n])*"'
     r"|'(?:\\.|[^'\\\n])*'"
     r"|```(?:\\.|[^`\\\n]|`(?!``))*```"
-    r"|``(?:\\.|[^`\\\n]|`(?!`))*``"
+    r"|``(?!`)(?:\\.|[^`\\\n]|`(?!`))*``"
     r"|`(?!`)(?:\\.|[^`\\\n])*`"
 )
 # Fecha aspas e colchetes em volta do nome quando há separador (`:` ou `=`) depois:
 # "password": x, environ["TOKEN"] = x, ```password``` = x.
 _AFTER_KEYWORD = r"[\"'`\]]{0,3}"
 
-# Nome delimitado por aspas/crases/colchetes antes de um valor sem separador.
-# Exigir abertura e fechamento do mesmo par evita que uma aspa solta consuma a
-# aspa de abertura do próprio valor (ex.: "hardcoded password`valor`").
+# Nome delimitado por aspas/crases/colchetes. Exigir abertura e fechamento do mesmo
+# par evita que uma aspa solta consuma a abertura do próprio valor sem separador
+# ("hardcoded password`valor`"), e cobre espaços antes do fechamento com separador
+# ("hardcoded `password `: `valor`").
 _QUOTED_KEYWORD = (
-    rf"(?:```[^\n`]{{0,16}}{_KEYWORD}\s{{0,4}}```"
-    rf"|``[^\n`]{{0,16}}{_KEYWORD}\s{{0,4}}``"
+    rf"(?<!\w)(?:```[^\n`]{{0,16}}{_KEYWORD}\s{{0,4}}```"
+    rf"|``(?!`)[^\n`]{{0,16}}{_KEYWORD}\s{{0,4}}``"
     rf"|`(?!`)[^\n`]{{0,16}}{_KEYWORD}\s{{0,4}}`"
     rf'|"(?:[^"\n]{{0,16}}){_KEYWORD}\s{{0,4}}"'
     rf"|'(?:[^'\n]{{0,16}}){_KEYWORD}\s{{0,4}}'"
-    rf"""|\[["']?{_KEYWORD}["']?\]"""
+    rf"""|\[["']?{_KEYWORD}\s{{0,4}}["']?\]"""
     r")"
+)
+
+_FREE_TEXT_VALUE_WITHOUT_SEP = (
+    r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|```((?:\\.|[^`\\\n]|`(?!``))*)```"""
+    r"""|``(?!`)((?:\\.|[^`\\\n]|`(?!`))*)``|`(?!`)((?:\\.|[^`\\\n])*)`|(?:`{1,3}|["'])([^\n]*))"""
 )
 
 _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
     # Atribuição com "=": qualquer valor, de qualquer tamanho; aspas sem fechamento
     # mascaram o resto da linha, já que a mensagem externa pode vir truncada.
     re.compile(
-        rf"""(?i){_KEYWORD}{_AFTER_KEYWORD}\s{{0,64}}(?::=|=>|={{1,3}})\s{{0,64}}({_QUOTED}|(?:`{{1,3}}|["'])[^\n]*|\S+)"""
+        rf"""(?i)(?:{_QUOTED_KEYWORD}|{_KEYWORD}{_AFTER_KEYWORD})\s{{0,64}}(?::=|=>|={{1,3}})\s{{0,64}}({_QUOTED}|(?:`{{1,3}}|["'])[^\n]*|\S+)"""
     ),
     # Com ":" ou palavras no meio ("senha fixa: valor"): prosa curta como
     # "password: use env" continua legível; dígito, 8+ caracteres ou fim de texto não.
     re.compile(
-        rf"""(?i){_KEYWORD}{_AFTER_KEYWORD}(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"""
+        rf"""(?i)(?:{_QUOTED_KEYWORD}|{_KEYWORD}{_AFTER_KEYWORD})(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"""
         rf"""({_QUOTED}|(?:`{{1,3}}|["'])[^\n]*|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"""
     ),
     # Valor entre aspas sem separador ("hardcoded password 'valor'"), fechadas ou
     # sem fechamento (o resto da linha é mascarado); o trecho antes do valor não
-    # pode consumir a aspa de abertura. O mínimo de 8 caracteres brutos depois da
-    # aspa é checado em _mask_value: uma sequência escapada ocupa dois, não um.
+    # pode consumir a aspa de abertura. Quando o nome já está delimitado por par
+    # de aspas/crases, o valor após ele é opcional para impedir que o motor
+    # retroceda para dentro do nome e trate seu fechamento como valor sem fim.
+    # O mínimo de 8 caracteres brutos depois da aspa é checado em _mask_value:
+    # uma sequência escapada ocupa dois, não um.
     re.compile(
-        rf"""(?i)(?:{_QUOTED_KEYWORD}|{_KEYWORD})[^\n:='`"]{{0,20}}"""
-        r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|```((?:\\.|[^`\\\n]|`(?!``))*)```|``((?:\\.|[^`\\\n]|`(?!`))*)``|`(?!`)((?:\\.|[^`\\\n])*)`|(?:`{1,3}|["'])([^\n]*))"""
+        rf"""(?i)(?:{_QUOTED_KEYWORD}(?:[^\n:='`"]{{0,20}}{_FREE_TEXT_VALUE_WITHOUT_SEP})?|{_KEYWORD}[^\n:='`"]{{0,20}}{_FREE_TEXT_VALUE_WITHOUT_SEP})"""
     ),
 )
 _FREE_TEXT_MIN_CHARS: tuple[int, ...] = (0, 0, 8)

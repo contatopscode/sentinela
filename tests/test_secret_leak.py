@@ -78,6 +78,9 @@ def test_titulo_do_bandit_nao_carrega_o_valor(tmp_path: Path) -> None:
         "hardcoded password`abcDEF123456` done",
         'hardcoded password"abcDEF123456" done',
         "hardcoded password'abcDEF123456' done",
+        "hardcoded `password `: `abcDEF123456` done",
+        "hardcoded `password ` = `abcDEF123456` done",
+        "password: ```abc``abcDEF123456",
     ],
 )
 def test_titulo_do_bandit_mascara_valor_sem_separador(tmp_path: Path, issue_text: str) -> None:
@@ -100,7 +103,6 @@ def test_titulo_do_bandit_mascara_valor_sem_separador(tmp_path: Path, issue_text
 
     assert "abcDEF123456" not in finding.title
     assert "[SEGREDO:mascarado]" in finding.title
-    assert "done" in finding.title
 
 
 def test_nenhum_formato_de_relatorio_exibe_o_segredo(tmp_path: Path) -> None:
