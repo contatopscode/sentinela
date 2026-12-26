@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml/badge.svg)](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml) [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript faz a varredura de segredos e, com autorização explícita, roda o script `test` do `package.json` e audita as dependências. Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
+O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript faz a varredura de segredos, aplica regras estruturais sem executar o código (eval, comandos de shell e SQL montados por interpolação, TLS desativado, CORS irrestrito, HTML sem sanitização, catch vazio, `await` em laço e complexidade acima de 15), sem rastrear o fluxo dos dados, e, com autorização explícita, roda o script `test` do `package.json` e audita as dependências. Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
 
 ## Instalação
 
@@ -156,7 +156,36 @@ Na CLI, `--sarif-output ARQUIVO` grava o SARIF junto com o relatório principal,
 - **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`), incluindo formas sem aspas de `.env`, YAML e INI (`CHAVE=valor`, `chave: valor`) e de SQL (`PASSWORD 'valor'`). A evidência desses achados é só o marcador, sem o conteúdo da linha; referências e placeholders são ignorados (prefixo como `dev-` ou `test-` só conta quando o valor é uma frase de três ou mais palavras minúsculas, sem número) e, em código-fonte, valor sem aspas só conta se tiver número. Usa Bandit se instalado. `pip-audit` e `npm audit` consultam advisories apenas quando explicitamente autorizados.
 - **Performance:** detecta laços aninhados como heurística, usa Radon para complexidade e mede duração de testes durante a execução QA autorizada.
 
-Ferramentas externas ausentes não interrompem os outros analisadores; o relatório mostra avisos. Os analisadores podem ser selecionados por `SENTINELA_ANALYZERS` com uma lista separada por vírgulas (`qa,security,performance`).
+Ferramentas externas ausentes não interrompem os outros analisadores; o relatório mostra avisos. Os analisadores podem ser selecionados por `SENTINELA_ANALYZERS` com uma lista separada por vírgulas (`qa,security,performance,architecture`).
+
+### Cobertura da revisão
+
+O relatório mostra segurança, dependências, qualidade e testes, arquitetura e performance como
+**verificada**, **parcial** ou **não verificada**, com os motivos. Os estados descrevem as
+verificações nativas executadas no perfil. Achados importados são agregados ao relatório sem
+atribuir cobertura adicional ao perfil nativo. A matriz também está no JSON (`coverage`), no SARIF
+(`runs[].properties.coverage`) e na interface local. Zero achados diz respeito às verificações
+executadas. A análise de arquitetura mapeia declarações estáticas de rotas Fastify e pode ser
+desativada omitindo `architecture` de `SENTINELA_ANALYZERS` na CLI.
+
+### Plano de ação e comparação
+
+O diagnóstico agrupa ocorrências da mesma prioridade e ordena o plano por severidade. Cada item
+traz fonte, regra, arquivo e linha quando disponíveis, com evidência mascarada, impacto, correção
+proposta e como validar. Sugestões de arquitetura aparecem como revisão manual. Elas ficam no
+plano de ação e não alteram a política do gate.
+
+Para comparar duas análises da mesma pasta e do mesmo perfil:
+
+```bash
+sentinela review . --save-review /tmp/sentinela-anterior.json
+sentinela review . --compare-review /tmp/sentinela-anterior.json
+```
+
+O registro guarda identificadores e referências, sem trechos do código. A comparação mostra
+prioridades novas, persistentes, resolvidas e não verificáveis. Para marcar um item como resolvido,
+a verificação de origem precisa ter sido concluída no novo diagnóstico. A comparação mantém itens
+pendentes quando a evidência da nova revisão é incompleta. O gate usa seu próprio baseline.
 
 ### Ferramentas externas e SARIF
 
@@ -190,6 +219,41 @@ As decisões do modelo podem ser guardadas em cache SQLite local em `~/.cache/se
 `eval/` contém 29 casos sintéticos de código (Python, TypeScript, SQL, YAML e `.env`), um gabarito e uma execução offline com ferramentas estáticas e o classificador fake. Na execução validada neste ambiente, os analisadores encontraram os resultados esperados nos 29 casos (precisão e cobertura do conjunto: 1,00), com custo externo zero. Latência e percentis são medidos a cada execução por `python eval/run_eval.py`.
 
 O conjunto é pequeno e criado para validar o fluxo local; não representa uma avaliação independente de desempenho em repositórios reais nem mede qualidade de um modelo remoto. O JEV e o explicador ficaram fora desta versão: não há adaptador baseado em documentação verificada para o JEV, e o explicador é opcional no plano.
+
+## Interface local
+
+Com o Sentinela instalado, inicie a interface local:
+
+```bash
+python -m sentinela.local_ui
+```
+
+Abra o endereço impresso no terminal e escolha **Cadastrar projeto**. Informe um nome, o caminho
+da pasta e, se necessário, uma exclusão por linha. O cadastro fica em
+`~/.config/sentinela/projects.sqlite3` por padrão. Use `SENTINELA_PROJECTS_DB` para indicar outro
+arquivo ou `XDG_CONFIG_HOME` para alterar a pasta de configuração.
+
+Para analisar uma branch publicada, selecione **Repositório remoto**, cole a URL HTTPS de
+clonagem do GitHub ou Forgejo, clique em **Buscar branches** e escolha a branch. O Git precisa
+estar instalado. Para um repositório privado, configure o gerenciador de credenciais do Git
+previamente. A análise baixa o commit mais recente da branch a cada solicitação, mostra a revisão
+analisada e descarta a cópia temporária ao terminar.
+
+A origem **Pasta local** analisa os arquivos atuais, incluindo alterações locais, sem rede.
+As duas origens usam o classificador `fake`. Em **Opções da análise**, você pode informar um
+SHA completo para uma origem remota, autorizar auditoria de dependências e selecionar ferramentas
+externas instaladas. Testes são opcionais e disponíveis somente para pastas locais confiáveis.
+O Sentinela compara automaticamente com o último registro do mesmo projeto e perfil no SQLite
+local. Na tela de resultados, **Baixar diagnóstico** salva o plano e a cobertura em Markdown.
+Use `Ctrl+C` no terminal para encerrar.
+Para adicionar uma pasta só à sessão atual, passe o caminho ao iniciar, por exemplo
+`python -m sentinela.local_ui . --exclude fixtures`.
+
+A seção **Arquitetura** mapeia rotas Fastify em JavaScript/TypeScript, com seletor de módulo e
+rota, locais de registro e declaração, importações relativas resolvidas e sinais de validação no
+handler. Ela informa arquivos parcialmente analisados. Caminhos exibidos junto às rotas são os
+declarados no código, sem inferir a composição de prefixos. A ausência de um sinal local pede
+verificação de validações delegadas ou herdadas.
 
 ## Desenvolvimento
 
