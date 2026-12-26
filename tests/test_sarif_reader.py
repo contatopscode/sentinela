@@ -263,6 +263,32 @@ def test_escaped_quotes_do_not_leak_the_value_suffix(
     assert "[SEGREDO" in finding.title
 
 
+@pytest.mark.parametrize(
+    ("message", "secret"),
+    [
+        (r'password="abcDEF123456\" TOPSECRET987654', "TOPSECRET987654"),
+        (r"password='abcDEF123456\' TOPSECRET987654", "TOPSECRET987654"),
+        (r"token=`abcDEF123456\` TOPSECRET987654", "TOPSECRET987654"),
+        (r"hardcoded password 'abcDEF123456\' TOPSECRET987654", "TOPSECRET987654"),
+    ],
+)
+def test_unclosed_quotes_mask_the_rest_of_the_message(
+    tmp_path: Path, message: str, secret: str
+) -> None:
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert secret not in finding.title
+    assert "[SEGREDO" in finding.title
+
+
+def test_escaped_value_with_eight_raw_characters_is_masked(tmp_path: Path) -> None:
+    message = r"hardcoded password 'ab\\cdef'"
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert r"ab\\cdef" not in finding.title
+    assert "[SEGREDO" in finding.title
+
+
 @pytest.mark.parametrize("unit", ["token", "password.", "secret    "])
 def test_long_messages_do_not_stall_the_masking(tmp_path: Path, unit: str) -> None:
     """A mensagem vem de fora; um padrão quadrático levaria minutos aqui."""

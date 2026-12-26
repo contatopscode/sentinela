@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from sentinela.analyzers.base import CommandRunner
@@ -275,31 +276,40 @@ _QUOTED = (
 _AFTER_KEYWORD = r"[\"'`\]]{0,2}"
 
 _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
-    # Atribuição com "=": qualquer valor, de qualquer tamanho.
+    # Atribuição com "=": qualquer valor, de qualquer tamanho; aspas sem fechamento
+    # mascaram o resto da linha, já que a mensagem externa pode vir truncada.
     re.compile(
-        rf"(?i){_KEYWORD}{_AFTER_KEYWORD}\s{{0,64}}(?::=|=>|={{1,3}})\s{{0,64}}({_QUOTED}|\S+)"
+        rf"""(?i){_KEYWORD}{_AFTER_KEYWORD}\s{{0,64}}(?::=|=>|={{1,3}})\s{{0,64}}({_QUOTED}|["'`][^\n]*|\S+)"""
     ),
     # Com ":" ou palavras no meio ("senha fixa: valor"): prosa curta como
     # "password: use env" continua legível; dígito, 8+ caracteres ou fim de texto não.
     re.compile(
         rf"(?i){_KEYWORD}{_AFTER_KEYWORD}(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"
-        rf"({_QUOTED}|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"
+        rf"""({_QUOTED}|["'`][^\n]*|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"""
     ),
-    # Valor entre aspas sem separador ("hardcoded password 'valor'").
+    # Valor entre aspas sem separador ("hardcoded password 'valor'"), inclusive
+    # sem fechamento (o resto da linha é mascarado). O mínimo de 8 caracteres
+    # brutos depois da aspa é checado em _mask_value: uma sequência escapada
+    # ocupa dois caracteres, não um.
     re.compile(
         rf"(?i){_KEYWORD}[^\n:='\"]{{0,20}}"
-        r"""(?:"((?:\\.|[^"\\\n]){8,})"|'((?:\\.|[^'\\\n]){8,})')"""
+        r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|["'`]([^\n]*))"""
     ),
 )
+_FREE_TEXT_MIN_CHARS: tuple[int, ...] = (0, 0, 8)
 
 
-def _mask_value(match: re.Match[str]) -> str:
+def _mask_value(match: re.Match[str], min_chars: int = 0) -> str:
     """Troca só o trecho do valor; um replace apagaria repetições fora dele."""
     whole, offset = match.group(0), match.start()
     for group in range(1, (match.lastindex or 0) + 1):
         start, end = match.span(group)
-        if start != -1:
-            return whole[: start - offset] + SECRET_MARKER + whole[end - offset :]
+        if start == -1:
+            continue
+        # O mínimo conta caracteres brutos: uma sequência escapada ocupa dois.
+        if end - start < min_chars:
+            return whole
+        return whole[: start - offset] + SECRET_MARKER + whole[end - offset :]
     return whole
 
 
@@ -310,8 +320,8 @@ def mask_secrets(text: str) -> str:
     e o texto de ferramentas externas pode trazer o valor junto da descrição.
     """
     masked = text
-    for pattern in _FREE_TEXT_SECRETS:
-        masked = pattern.sub(_mask_value, masked)
+    for pattern, min_chars in zip(_FREE_TEXT_SECRETS, _FREE_TEXT_MIN_CHARS, strict=True):
+        masked = pattern.sub(partial(_mask_value, min_chars=min_chars), masked)
     for label, pattern in _SECRET_PATTERNS:
 
         def replacement(match: re.Match[str], current: str = label) -> str:

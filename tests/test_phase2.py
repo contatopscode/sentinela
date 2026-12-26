@@ -228,6 +228,7 @@ def test_mask_text_hides_sk_tokens_but_not_short_names() -> None:
     [
         r'password="abcDEF123456\" TOPSECRET987654"',
         r"password='abcDEF123456\' TOPSECRET987654'",
+        r"token=`abcDEF123456\` TOPSECRET987654`",
     ],
 )
 def test_mask_text_handles_escaped_quotes(text: str) -> None:
@@ -235,6 +236,29 @@ def test_mask_text_handles_escaped_quotes(text: str) -> None:
 
     assert "TOPSECRET987654" not in masked
     assert "[SEGREDO:mascarado]" in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'password="abcDEF123456\" TOPSECRET987654',
+        r"password='abcDEF123456\' TOPSECRET987654",
+        r"token=`abcDEF123456\` TOPSECRET987654",
+    ],
+)
+def test_mask_text_masks_unclosed_quotes(text: str) -> None:
+    masked = mask_text(text)
+
+    assert "TOPSECRET987654" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+
+
+def test_mask_text_counts_escaped_sequences_as_two_raw_characters() -> None:
+    masked = mask_text(r'password="ab\\cdef"')
+
+    assert r"ab\\cdef" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+    assert mask_text(r'password="ab\cdef"') == r'password="ab\cdef"'
 
 
 def test_cache_reuses_decision_and_remaps_finding_id(tmp_path: Path) -> None:

@@ -17,7 +17,7 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "credential_assignment",
         re.compile(
             r"(?i)(\b(?:api[_-]?key|secret|password|token)\s*[:=]\s*)"
-            r"""(?:"((?:\\.|[^"\\\n]){8,})"|'((?:\\.|[^'\\\n]){8,})')"""
+            r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`((?:\\.|[^`\\\n])*)`|(["'`])([^\n]*))"""
         ),
     ),
     ("jwt", re.compile(r"\b[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}\b")),
@@ -25,10 +25,23 @@ _PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_ASSIGNMENT_QUOTES = {2: '"', 3: "'", 4: "`"}
+
+
 def _mask_assignment(match: re.Match[str]) -> str:
     """Mantém as aspas em volta do marcador, inclusive com aspas escapadas."""
-    quote = '"' if match.group(2) is not None else "'"
-    return f"{match.group(1)}{quote}[SEGREDO:mascarado]{quote}"
+    for group, quote in _ASSIGNMENT_QUOTES.items():
+        start, end = match.span(group)
+        if start == -1:
+            continue
+        # O mínimo conta caracteres brutos: uma sequência escapada ocupa dois.
+        if end - start < 8:
+            return match.group(0)
+        return f"{match.group(1)}{quote}[SEGREDO:mascarado]{quote}"
+    rest_start, rest_end = match.span(6)
+    if rest_start == -1 or rest_end - rest_start < 8:
+        return match.group(0)
+    return f"{match.group(1)}{match.group(5)}[SEGREDO:mascarado]"
 
 
 def mask_text(value: str, max_chars: int = 1000) -> str:
