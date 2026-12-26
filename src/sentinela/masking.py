@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections import Counter
 from functools import partial
 
 from sentinela.models import Finding
@@ -52,10 +53,13 @@ def _mask_assignment(match: re.Match[str]) -> str:
 # (DB_PASSWORD, AWS_SECRET_ACCESS_KEY, secret_key), por isso não há \b antes dela.
 # Os quantificadores têm teto: a mensagem pode refletir o repositório analisado, e
 # repetições abertas custam tempo quadrático em texto longo.
-_KEYWORD = (
+_KEYWORD_STEM = (
     r"(?:api[_-]?key|access[_-]?key|private[_-]?key|secret|password|passwd|pwd|token"
-    r"|senha|credencial|credential)[\w.-]{0,64}"
+    r"|senha|credencial|credential)"
 )
+_KEYWORD = rf"{_KEYWORD_STEM}[\w.-]{{0,64}}"
+_CHAINED_KEYWORD = re.compile(rf"(?:{_KEYWORD_STEM}|secret[_-]key)", re.IGNORECASE)
+_VERSION_WORD = re.compile(r"(?:version|v)[0-9]+(?:[._-][0-9]+)*", re.IGNORECASE)
 # Aspas da mesma família, com escapes (barra invertida antes da aspa ou da barra):
 # uma aspa escapada não encerra o valor, então o sufixo depois dela também é mascarado.
 _QUOTED = (
@@ -83,15 +87,16 @@ _QUOTED_KEYWORD = (
     r")"
 )
 
-_FREE_TEXT_VALUE_WITHOUT_SEP = (
+_NO_SEP_QUOTED_VALUE = (
     r'(?:"((?:\\.|[^"\\\n])*)"'
     r"|'((?:\\.|[^'\\\n])*)'"
     r"|```((?:\\.|[^`\\\n]|`(?!``))*)```"
     r"|``(?!`)((?:\\.|[^`\\\n]|`(?!`))*)``"
     r"|`(?!`)((?:\\.|[^`\\\n])*)`"
-    r'|(?:`{1,3}|["\'])([^\n]*)'
-    r"""|(?<=\s)([^\s"'`]{8,512}))"""
+    r'|(?:`{1,3}|["\'])([^\n]*))'
 )
+
+_NO_SEP_TOKEN = r"""(?<=\s)([^\s"'`]{8,})"""
 
 _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
     # Atribuição com "=": qualquer valor, de qualquer tamanho; aspas sem fechamento
@@ -106,16 +111,21 @@ _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
         rf"""({_QUOTED}|(?:`{{1,3}}|["'])[^\n]*|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"""
     ),
 )
+
+
 # Valor sem separador ("hardcoded password 'valor'" ou "hardcoded `password` valor"):
 # a janela preguiçosa pega o primeiro valor (delimitado ou token não delimitado)
 # após o nome; quando o nome está delimitado, o valor é opcional para impedir
 # retrocesso para dentro do nome.
-_FREE_TEXT_NO_SEP = re.compile(
-    rf"""(?i)(?:{_QUOTED_KEYWORD}(?:[^\n:='`"]{{0,20}}?{_FREE_TEXT_VALUE_WITHOUT_SEP})?|{_KEYWORD}[^\n:='`"]{{0,20}}?{_FREE_TEXT_VALUE_WITHOUT_SEP})"""
-)
+def _no_sep_pattern(value: str) -> re.Pattern[str]:
+    window = rf"""[^\n:='`"]{{0,20}}?{value}"""
+    return re.compile(rf"(?i)(?:{_QUOTED_KEYWORD}(?:{window})?|{_KEYWORD}{window})")
+
+
+_FREE_TEXT_NO_SEP = _no_sep_pattern(rf"(?:{_NO_SEP_QUOTED_VALUE}|{_NO_SEP_TOKEN})")
+_FREE_TEXT_NO_SEP_QUOTED = _no_sep_pattern(_NO_SEP_QUOTED_VALUE)
 _NO_SEP_MIN_CHARS = 8
 _NO_SEP_QUOTE_PREFIX_LEN = {1: 1, 2: 1, 3: 3, 4: 2, 5: 1, 6: 1}
-_NO_SEP_UNQUOTED_GROUPS = {7, 14}
 
 
 def _mask_value(match: re.Match[str], min_chars: int = 0) -> str:
@@ -134,7 +144,11 @@ def _mask_value(match: re.Match[str], min_chars: int = 0) -> str:
 
 def _is_unquoted_secret(token: str) -> bool:
     """Identifica token sem aspas com perfil de credencial, preservando prosa comum."""
-    if len(token) < _NO_SEP_MIN_CHARS or token.startswith("[SEGREDO:"):
+    if (
+        len(token) < _NO_SEP_MIN_CHARS
+        or token.startswith("[SEGREDO:")
+        or _VERSION_WORD.fullmatch(token)
+    ):
         return False
     if any(ch.isalpha() for ch in token) and any(ch.isdigit() for ch in token):
         return True
@@ -149,34 +163,36 @@ def _mask_no_sep(text: str) -> str:
     last_emitted = 0
     pos = 0
     while (match := _FREE_TEXT_NO_SEP.search(text, pos)) is not None:
-        matched_group: int | None = None
-        for group in range(1, (match.lastindex or 0) + 1):
-            if match.span(group)[0] != -1:
-                matched_group = group
-                break
-        if matched_group is None:
+        if match.lastindex is None:
             pos = match.end()
             continue
-        start, end = match.span(matched_group)
-        if matched_group in _NO_SEP_UNQUOTED_GROUPS:
-            if _is_unquoted_secret(text[start:end]):
-                parts.append(text[last_emitted:start])
-                parts.append(SECRET_MARKER)
-                last_emitted = end
-                pos = end
-            else:
-                pos = max(match.start() + 1, start)
+        groups_per_branch = _FREE_TEXT_NO_SEP.groups // 2
+        group = (match.lastindex - 1) % groups_per_branch + 1
+        start, end = match.span(match.lastindex)
+        if group == groups_per_branch and not _is_unquoted_secret(text[start:end]):
+            # Prosa entre o nome e o valor ainda pode preceder um valor entre aspas.
+            quoted = _FREE_TEXT_NO_SEP_QUOTED.match(text, match.start())
+            if quoted is None or quoted.lastindex is None:
+                pos = start
+                continue
+            group = (quoted.lastindex - 1) % (_FREE_TEXT_NO_SEP_QUOTED.groups // 2) + 1
+            start, end = quoted.span(quoted.lastindex)
+
+        # Nomes delimitados podem introduzir outro valor, mesmo se tiverem 8+ letras.
+        prefix_len = _NO_SEP_QUOTE_PREFIX_LEN.get(group, 0)
+        opening = start - prefix_len
+        if end - start < _NO_SEP_MIN_CHARS:
+            pos = max(match.start() + 1, opening)
             continue
-        if end - start >= _NO_SEP_MIN_CHARS:
-            parts.append(text[last_emitted:start])
-            parts.append(SECRET_MARKER)
-            last_emitted = end
-            pos = end
-        else:
-            # Se um valor curto (ex.: `token`) foi mantido, retoma nele para que
-            # possa atuar como palavra-chave do valor seguinte.
-            prefix_len = _NO_SEP_QUOTE_PREFIX_LEN[((matched_group - 1) % 7) + 1]
-            pos = max(match.start() + 1, start - prefix_len)
+        if group <= 5 and _CHAINED_KEYWORD.fullmatch(text[start:end].strip()):
+            following = _FREE_TEXT_NO_SEP.match(text, opening)
+            if following is not None and following.lastindex is not None:
+                pos = opening
+                continue
+        parts.append(text[last_emitted:start])
+        parts.append(SECRET_MARKER)
+        last_emitted = end
+        pos = end
     if last_emitted == 0:
         return text
     parts.append(text[last_emitted:])
@@ -209,7 +225,7 @@ def mask_text(value: str, max_chars: int = 1000) -> str:
 
 
 def _high_entropy(candidate: str) -> bool:
-    frequencies = [candidate.count(character) / len(candidate) for character in set(candidate)]
+    frequencies = [count / len(candidate) for count in Counter(candidate).values()]
     entropy = -sum(frequency * math.log2(frequency) for frequency in frequencies)
     character_groups = sum(
         bool(re.search(pattern, candidate))

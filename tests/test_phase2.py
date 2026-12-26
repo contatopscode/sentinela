@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from sentinela.classify.openai_classifier import DecisionBatch, OpenAIClassifier
 from sentinela.classify.router import BudgetedClassifier
 from sentinela.collector import AnalysisContext, collect_context
 from sentinela.guardrails import cap_findings
-from sentinela.masking import mask_finding, mask_text
+from sentinela.masking import mask_finding, mask_free_text, mask_text
 from sentinela.models import Analyzer, Decision, Finding, Report, Severity
 from sentinela.orchestrator import review
 from sentinela.report.json_out import render as render_json
@@ -296,6 +297,28 @@ def test_mask_text_masks_value_without_separator(text: str) -> None:
     assert "done" in masked or "more_text" in masked
 
 
+@pytest.mark.parametrize("mask", [mask_free_text, mask_text])
+@pytest.mark.parametrize(
+    ("prefix", "value"),
+    [
+        ("hardcoded password instructions ", '"abcDEF123456"'),
+        ("hardcoded `password` instructions ", '"abcDEF123456"'),
+        ("hardcoded `password` `password` ", "`abcDEF123456`"),
+        ("hardcoded `password` `credential` ", "`abcDEF123456`"),
+        ("hardcoded `password` `secret_key` ", "`abcDEF123456`"),
+        ("password ", "abcDEF123456" + "a" * 510),
+        ("password ", "`password`"),
+    ],
+)
+def test_masks_entire_value_after_prose_or_chained_name(
+    mask: Callable[[str], str], prefix: str, value: str
+) -> None:
+    delimiter = value[0] if value[0] in ('"', "`") else ""
+    assert mask(f"{prefix}{value} done") == (
+        f"{prefix}{delimiter}[SEGREDO:mascarado]{delimiter} done"
+    )
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -333,6 +356,7 @@ def test_mask_finding_masks_value_without_separator() -> None:
         "hardcoded password ```short``` follow the setup instructions",
         "hardcoded `password` follow the setup",
         "hardcoded `password` follow the instructions",
+        "hardcoded `password` version2024 is required",
         "hardcoded `password ` follow the setup",
         'hardcoded "password" follow the setup',
         "hardcoded `password `: use env",
