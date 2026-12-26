@@ -418,12 +418,23 @@ class SecurityAnalyzer:
     ) -> None:
         self.runner = runner
         self.warnings: list[str] = [] if warnings is None else warnings
+        self.files_read = 0
+        self.bandit_completed = False
+        self.bandit_partial = False
+        self.manifests_audited: list[str] = []
+        self.dependency_warnings: list[str] = []
 
     def run(self, context: AnalysisContext) -> list[Finding]:
         findings = self._scan_secrets(context)
-        findings.extend(self._bandit(context))
+        if context.python_files:
+            findings.extend(self._bandit(context))
         if context.allow_network_audit:
-            findings.extend(audit_dependencies(context, self.runner, self.warnings))
+            findings.extend(
+                audit_dependencies(
+                    context, self.runner, self.dependency_warnings, self.manifests_audited
+                )
+            )
+            self.warnings.extend(self.dependency_warnings)
         return findings
 
     def _scan_secrets(self, context: AnalysisContext) -> list[Finding]:
@@ -437,6 +448,7 @@ class SecurityAnalyzer:
             relative = path.relative_to(context.root).as_posix()
             try:
                 lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+                self.files_read += 1
             except OSError as exc:
                 # Lido na coleta mas ilegível agora: a varredura fica incompleta.
                 self.warnings.append(
@@ -516,13 +528,23 @@ class SecurityAnalyzer:
         except ToolUnavailableError:
             return []
         except TimeoutError:
+            self.warnings.append("Bandit excedeu o tempo limite.")
             return []
         if code not in {0, 1}:
+            self.warnings.append("Bandit não concluiu a análise.")
             return []
         try:
-            results = json.loads(stdout).get("results", [])
+            payload = json.loads(stdout)
+            results = payload.get("results")
         except (json.JSONDecodeError, AttributeError):
+            results = None
+        if not isinstance(results, list) or any(not isinstance(item, dict) for item in results):
+            self.warnings.append("Bandit devolveu um relatório inválido.")
             return []
+        self.bandit_partial = bool(payload.get("errors"))
+        if self.bandit_partial:
+            self.warnings.append("Bandit relatou arquivos que não conseguiu analisar.")
+        self.bandit_completed = True
         findings: list[Finding] = []
         for item in results:
             severity = _severity(item.get("issue_severity"))

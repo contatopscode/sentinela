@@ -67,6 +67,8 @@ class QAAnalyzer:
         self, runner: CommandRunner = run_command, warnings: list[str] | None = None
     ) -> None:
         self.runner = runner
+        self.suites_detected = 0
+        self.suites_completed = 0
         self.warnings: list[str] = [] if warnings is None else warnings
 
     def run(self, context: AnalysisContext) -> list[Finding]:
@@ -79,6 +81,7 @@ class QAAnalyzer:
         if not context.run_tests:
             return [], ()
         suites = detect_suites(context)
+        self.suites_detected = len(suites)
         if not suites:
             self.warnings.append(_NO_SUITE_WARNING)
             return [], ()
@@ -139,6 +142,8 @@ class QAAnalyzer:
             if code == _PYTEST_NO_TESTS:
                 self.warnings.append("Nenhum teste coletado por pytest.")
                 return [], ()
+            if code in {0, 1}:
+                self.suites_completed += 1
             if coverage_json.exists():
                 findings.extend(self._uncovered_findings(coverage_json, context))
             durations = _junit_durations(junit, context)
@@ -156,7 +161,9 @@ class QAAnalyzer:
         # corrente; o script roda no diretório do pacote indicado por --prefix.
         with tempfile.TemporaryDirectory(prefix="sentinela-qa-npm-") as neutral:
             isolated = replace(context, root=Path(neutral))
-            findings, _ = self._execute(suite, ["npm", "test", "--prefix", directory], isolated)
+            findings, code = self._execute(suite, ["npm", "test", "--prefix", directory], isolated)
+            if code is not None:
+                self.suites_completed += 1
         return findings
 
     def _execute(

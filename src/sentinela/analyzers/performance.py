@@ -15,6 +15,8 @@ class PerformanceAnalyzer:
 
     def __init__(self, runner: CommandRunner = run_command) -> None:
         self.runner = runner
+        self.files_parsed = 0
+        self.radon_completed = False
 
     def run(self, context: AnalysisContext) -> list[Finding]:
         findings = self._complexity(context)
@@ -29,6 +31,7 @@ class PerformanceAnalyzer:
                 nested_functions = has_nested_loops(source)
             except (OSError, SyntaxError):
                 continue
+            self.files_parsed += 1
             for line, name in nested_functions:
                 relative = path.relative_to(context.root).as_posix()
                 findings.append(
@@ -43,6 +46,8 @@ class PerformanceAnalyzer:
                         raw_severity=Severity.INFO,
                     )
                 )
+        if not context.python_files:
+            return findings
         try:
             code, stdout, _ = self.runner(_radon_command(context), context)
         except (ToolUnavailableError, TimeoutError):
@@ -55,6 +60,11 @@ class PerformanceAnalyzer:
             result = json.loads(stdout)
         except json.JSONDecodeError:
             return findings
+        if not isinstance(result, dict) or any(
+            not isinstance(blocks, list) for blocks in result.values()
+        ):
+            return findings
+        self.radon_completed = True
         for filename, blocks in result.items():
             for block in blocks:
                 findings.append(

@@ -104,6 +104,7 @@ LANGUAGE_BY_SUFFIX: dict[str, str] = {
 }
 
 # Teto padrão de tamanho para um arquivo ser lido como texto.
+DEFAULT_ANALYZERS = ("qa", "security", "performance", "architecture")
 DEFAULT_MAX_FILE_BYTES = 1_000_000
 
 _BINARY_ISSUE = "binário"
@@ -174,7 +175,7 @@ class AnalysisContext:
     languages: tuple[str, ...] = ()
     run_tests: bool = False
     allow_network_audit: bool = False
-    enabled_analyzers: tuple[str, ...] = ("qa", "security", "performance")
+    enabled_analyzers: tuple[str, ...] = DEFAULT_ANALYZERS
     enabled_tools: tuple[str, ...] = ()
     sarif_inputs: tuple[str, ...] = ()
     coverage_file: Path | None = None
@@ -215,7 +216,7 @@ def collect_context(
     *,
     run_tests: bool = False,
     allow_network_audit: bool = False,
-    enabled_analyzers: tuple[str, ...] = ("qa", "security", "performance"),
+    enabled_analyzers: tuple[str, ...] = DEFAULT_ANALYZERS,
     enabled_tools: tuple[str, ...] = (),
     sarif_inputs: tuple[str, ...] = (),
     max_findings: int = 200,

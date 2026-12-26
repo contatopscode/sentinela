@@ -21,7 +21,9 @@ from sentinela.gate import (
 )
 from sentinela.models import Severity
 from sentinela.orchestrator import review
+from sentinela.remote_git import working_tree_revision
 from sentinela.report import json_out, markdown, sarif
+from sentinela.review_history import comparison, load_snapshot, save_snapshot, scope_key, snapshot
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -90,6 +92,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Grava os achados atuais como baseline",
     )
 
+    review.add_argument(
+        "--compare-review",
+        type=Path,
+        metavar="ARQUIVO",
+        help="Compara com um registro anterior do diagnóstico",
+    )
+    review.add_argument(
+        "--save-review",
+        type=Path,
+        metavar="ARQUIVO",
+        help="Salva um registro local para comparação futura",
+    )
+
     subparsers.add_parser("eval", help="Executa a avaliação local")
     subparsers.add_parser("version", help="Exibe a versão instalada")
     return parser
@@ -122,7 +137,27 @@ def main(argv: list[str] | None = None) -> int:
                 passthrough_env=settings.passthrough_env,
                 extra_excludes=settings.excludes + tuple(args.exclude),
             )
-            report = review(context, classifier=build_classifier(settings))
+            classifier = build_classifier(settings)
+            report = review(
+                context,
+                classifier=classifier,
+                revision=working_tree_revision(context.root),
+            )
+            if args.compare_review or args.save_review:
+                current = snapshot(
+                    report,
+                    scope_key(
+                        context,
+                        str(context.root),
+                        f"{settings.classifier}:{settings.classifier_model}",
+                    ),
+                )
+                if args.compare_review:
+                    previous = load_snapshot(args.compare_review)
+                    changes, current = comparison(report, current, previous)
+                    report = report.model_copy(update={"changes": changes})
+                if args.save_review:
+                    save_snapshot(args.save_review, current)
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"sentinela: {exc}", file=sys.stderr)
             return 2

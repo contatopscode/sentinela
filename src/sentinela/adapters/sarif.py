@@ -224,6 +224,7 @@ def parse(
             source = file or f"<{name}>"
             findings.append(
                 Finding(
+                    source="external",
                     id=f"{name}:{rule_id}:{file}:{line or 0}",
                     analyzer=_analyzer_for(result, rule, analyzer or Analyzer.SECURITY),
                     rule=rule_id,

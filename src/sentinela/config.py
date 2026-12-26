@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from sentinela.adapters.tools import ADAPTERS
-from sentinela.collector import DEFAULT_MAX_FILE_BYTES
+from sentinela.collector import DEFAULT_ANALYZERS, DEFAULT_MAX_FILE_BYTES
 from sentinela.models import Severity
 
 
@@ -18,7 +18,7 @@ class Settings:
     classifier_model: str | None = None
     explainer_model: str | None = None
     max_cost_usd: Decimal = Decimal("0.50")
-    analyzers: tuple[str, ...] = ("qa", "security", "performance")
+    analyzers: tuple[str, ...] = DEFAULT_ANALYZERS
     tools: tuple[str, ...] = ()
     sarif_inputs: tuple[str, ...] = ()
     input_cost_per_1k_usd: Decimal | None = None
@@ -57,9 +57,9 @@ def load_settings() -> Settings:
     if not max_cost.is_finite() or max_cost < 0:
         raise ValueError("SENTINELA_MAX_COST_USD deve ser finito e não negativo")
 
-    raw_analyzers = os.getenv("SENTINELA_ANALYZERS", "qa,security,performance")
+    raw_analyzers = os.getenv("SENTINELA_ANALYZERS", ",".join(DEFAULT_ANALYZERS))
     analyzers = tuple(part.strip().lower() for part in raw_analyzers.split(",") if part.strip())
-    invalid = set(analyzers) - {"qa", "security", "performance"}
+    invalid = set(analyzers).difference(DEFAULT_ANALYZERS)
     if invalid:
         raise ValueError(
             "SENTINELA_ANALYZERS contém valores inválidos: " + ", ".join(sorted(invalid))
