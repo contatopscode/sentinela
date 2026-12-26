@@ -325,11 +325,29 @@ def test_short_backtick_value_in_prose_is_kept(tmp_path: Path) -> None:
         "hardcoded `password` `abcDEF123456` done",
         'hardcoded "password" "abcDEF123456" done',
         "hardcoded 'password' 'abcDEF123456' done",
+        "hardcoded `password ` `abcDEF123456` done",
+        "hardcoded ```password``` ```abcDEF123456``` done",
     ],
 )
 def test_quoted_credential_name_does_not_block_the_value_masking(
     tmp_path: Path, message: str
 ) -> None:
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert "abcDEF123456" not in finding.title
+    assert "[SEGREDO:mascarado]" in finding.title
+    assert "done" in finding.title
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "hardcoded password`abcDEF123456` done",
+        'hardcoded password"abcDEF123456" done',
+        "hardcoded password'abcDEF123456' done",
+    ],
+)
+def test_immediate_quoted_value_without_separator_is_masked(tmp_path: Path, message: str) -> None:
     (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
 
     assert "abcDEF123456" not in finding.title
