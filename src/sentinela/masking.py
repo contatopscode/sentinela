@@ -79,13 +79,18 @@ _QUOTED_KEYWORD = (
     rf"|`(?!`)[^\n`]{{0,16}}{_KEYWORD}\s{{0,4}}`"
     rf'|"(?:[^"\n]{{0,16}}){_KEYWORD}\s{{0,4}}"'
     rf"|'(?:[^'\n]{{0,16}}){_KEYWORD}\s{{0,4}}'"
-    rf"""|\[["']?{_KEYWORD}\s{{0,4}}["']?\]"""
+    rf"""|\[\s{{0,4}}["']?\s{{0,4}}{_KEYWORD}\s{{0,4}}["']?\s{{0,4}}\]"""
     r")"
 )
 
 _FREE_TEXT_VALUE_WITHOUT_SEP = (
-    r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|```((?:\\.|[^`\\\n]|`(?!``))*)```"""
-    r"""|``(?!`)((?:\\.|[^`\\\n]|`(?!`))*)``|`(?!`)((?:\\.|[^`\\\n])*)`|(?:`{1,3}|["'])([^\n]*))"""
+    r'(?:"((?:\\.|[^"\\\n])*)"'
+    r"|'((?:\\.|[^'\\\n])*)'"
+    r"|```((?:\\.|[^`\\\n]|`(?!``))*)```"
+    r"|``(?!`)((?:\\.|[^`\\\n]|`(?!`))*)``"
+    r"|`(?!`)((?:\\.|[^`\\\n])*)`"
+    r'|(?:`{1,3}|["\'])([^\n]*)'
+    r"""|(?<=\s)([^\s"'`]{8,512}))"""
 )
 
 _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
@@ -100,18 +105,17 @@ _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
         rf"""(?i)(?:{_QUOTED_KEYWORD}|{_KEYWORD}{_AFTER_KEYWORD})(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"""
         rf"""({_QUOTED}|(?:`{{1,3}}|["'])[^\n]*|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"""
     ),
-    # Valor entre aspas sem separador ("hardcoded password 'valor'"), fechadas ou
-    # sem fechamento (o resto da linha é mascarado); o trecho antes do valor não
-    # pode consumir a aspa de abertura. Quando o nome já está delimitado por par
-    # de aspas/crases, o valor após ele é opcional para impedir que o motor
-    # retroceda para dentro do nome e trate seu fechamento como valor sem fim.
-    # O mínimo de 8 caracteres brutos depois da aspa é checado em _mask_value:
-    # uma sequência escapada ocupa dois, não um.
-    re.compile(
-        rf"""(?i)(?:{_QUOTED_KEYWORD}(?:[^\n:='`"]{{0,20}}{_FREE_TEXT_VALUE_WITHOUT_SEP})?|{_KEYWORD}[^\n:='`"]{{0,20}}{_FREE_TEXT_VALUE_WITHOUT_SEP})"""
-    ),
 )
-_FREE_TEXT_MIN_CHARS: tuple[int, ...] = (0, 0, 8)
+# Valor sem separador ("hardcoded password 'valor'" ou "hardcoded `password` valor"):
+# a janela preguiçosa pega o primeiro valor (delimitado ou token não delimitado)
+# após o nome; quando o nome está delimitado, o valor é opcional para impedir
+# retrocesso para dentro do nome.
+_FREE_TEXT_NO_SEP = re.compile(
+    rf"""(?i)(?:{_QUOTED_KEYWORD}(?:[^\n:='`"]{{0,20}}?{_FREE_TEXT_VALUE_WITHOUT_SEP})?|{_KEYWORD}[^\n:='`"]{{0,20}}?{_FREE_TEXT_VALUE_WITHOUT_SEP})"""
+)
+_NO_SEP_MIN_CHARS = 8
+_NO_SEP_QUOTE_PREFIX_LEN = {1: 1, 2: 1, 3: 3, 4: 2, 5: 1, 6: 1}
+_NO_SEP_UNQUOTED_GROUPS = {7, 14}
 
 
 def _mask_value(match: re.Match[str], min_chars: int = 0) -> str:
@@ -128,12 +132,63 @@ def _mask_value(match: re.Match[str], min_chars: int = 0) -> str:
     return whole
 
 
+def _is_unquoted_secret(token: str) -> bool:
+    """Identifica token sem aspas com perfil de credencial, preservando prosa comum."""
+    if len(token) < _NO_SEP_MIN_CHARS or token.startswith("[SEGREDO:"):
+        return False
+    if any(ch.isalpha() for ch in token) and any(ch.isdigit() for ch in token):
+        return True
+    if sum(ch.isupper() for ch in token) >= 2 and any(ch.islower() for ch in token):
+        return True
+    return _high_entropy(token)
+
+
+def _mask_no_sep(text: str) -> str:
+    """Mascara valores sem separador preservando nomes curtos encadeados e prosa."""
+    parts: list[str] = []
+    last_emitted = 0
+    pos = 0
+    while (match := _FREE_TEXT_NO_SEP.search(text, pos)) is not None:
+        matched_group: int | None = None
+        for group in range(1, (match.lastindex or 0) + 1):
+            if match.span(group)[0] != -1:
+                matched_group = group
+                break
+        if matched_group is None:
+            pos = match.end()
+            continue
+        start, end = match.span(matched_group)
+        if matched_group in _NO_SEP_UNQUOTED_GROUPS:
+            if _is_unquoted_secret(text[start:end]):
+                parts.append(text[last_emitted:start])
+                parts.append(SECRET_MARKER)
+                last_emitted = end
+                pos = end
+            else:
+                pos = max(match.start() + 1, start)
+            continue
+        if end - start >= _NO_SEP_MIN_CHARS:
+            parts.append(text[last_emitted:start])
+            parts.append(SECRET_MARKER)
+            last_emitted = end
+            pos = end
+        else:
+            # Se um valor curto (ex.: `token`) foi mantido, retoma nele para que
+            # possa atuar como palavra-chave do valor seguinte.
+            prefix_len = _NO_SEP_QUOTE_PREFIX_LEN[((matched_group - 1) % 7) + 1]
+            pos = max(match.start() + 1, start - prefix_len)
+    if last_emitted == 0:
+        return text
+    parts.append(text[last_emitted:])
+    return "".join(parts)
+
+
 def mask_free_text(text: str) -> str:
     """Mascara atribuições e valores entre aspas em texto livre, de qualquer origem."""
     masked = text
-    for pattern, min_chars in zip(_FREE_TEXT_SECRETS, _FREE_TEXT_MIN_CHARS, strict=True):
-        masked = pattern.sub(partial(_mask_value, min_chars=min_chars), masked)
-    return masked
+    for pattern in _FREE_TEXT_SECRETS:
+        masked = pattern.sub(partial(_mask_value, min_chars=0), masked)
+    return _mask_no_sep(masked)
 
 
 def mask_text(value: str, max_chars: int = 1000) -> str:

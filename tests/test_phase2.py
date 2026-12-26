@@ -277,6 +277,15 @@ def test_mask_text_counts_escaped_sequences_as_two_raw_characters() -> None:
         "hardcoded `password ` = `abcDEF123456` done",
         'hardcoded "password ": "abcDEF123456" done',
         "User's password'abcDEF123456' done",
+        'hardcoded ["TOKEN" ]: "abcDEF123456" done',
+        'hardcoded ["TOKEN" ] = "abcDEF123456" done',
+        'hardcoded [ "TOKEN" ]: "abcDEF123456" done',
+        "hardcoded `password` `token` `abcDEF123456` done",
+        "hardcoded password `token` `abcDEF123456` done",
+        "hardcoded `password` abcDEF123456 done",
+        "hardcoded `password` abcDEF123456 more_text",
+        "hardcoded `password` abcDEF123456 `done`",
+        "hardcoded password abcDEF123456 done",
     ],
 )
 def test_mask_text_masks_value_without_separator(text: str) -> None:
@@ -284,7 +293,7 @@ def test_mask_text_masks_value_without_separator(text: str) -> None:
 
     assert "abcDEF123456" not in masked
     assert "[SEGREDO:mascarado]" in masked
-    assert "done" in masked
+    assert "done" in masked or "more_text" in masked
 
 
 @pytest.mark.parametrize(
@@ -323,9 +332,11 @@ def test_mask_finding_masks_value_without_separator() -> None:
         "hardcoded password`short` follow the setup instructions",
         "hardcoded password ```short``` follow the setup instructions",
         "hardcoded `password` follow the setup",
+        "hardcoded `password` follow the instructions",
         "hardcoded `password ` follow the setup",
         'hardcoded "password" follow the setup',
         "hardcoded `password `: use env",
+        "hardcoded `password` `short` follow the setup",
     ],
 )
 def test_mask_text_keeps_short_backtick_prose(text: str) -> None:

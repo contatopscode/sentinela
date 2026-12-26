@@ -81,6 +81,10 @@ def test_titulo_do_bandit_nao_carrega_o_valor(tmp_path: Path) -> None:
         "hardcoded `password `: `abcDEF123456` done",
         "hardcoded `password ` = `abcDEF123456` done",
         "password: ```abc``abcDEF123456",
+        'hardcoded ["TOKEN" ]: "abcDEF123456" done',
+        'hardcoded ["TOKEN" ] = "abcDEF123456" done',
+        "hardcoded `password` `token` `abcDEF123456` done",
+        "hardcoded `password` abcDEF123456 done",
     ],
 )
 def test_titulo_do_bandit_mascara_valor_sem_separador(tmp_path: Path, issue_text: str) -> None:
