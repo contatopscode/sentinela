@@ -287,13 +287,13 @@ _FREE_TEXT_SECRETS: tuple[re.Pattern[str], ...] = (
         rf"(?i){_KEYWORD}{_AFTER_KEYWORD}(?:\s{{1,16}}\w{{1,32}}){{0,2}}\s{{0,64}}[:=]\s{{0,64}}"
         rf"""({_QUOTED}|["'`][^\n]*|(?=\S*\d)\S+|\S{{8,}}|\S+(?=\s*$))"""
     ),
-    # Valor entre aspas sem separador ("hardcoded password 'valor'"), inclusive
-    # sem fechamento (o resto da linha é mascarado). O mínimo de 8 caracteres
-    # brutos depois da aspa é checado em _mask_value: uma sequência escapada
-    # ocupa dois caracteres, não um.
+    # Valor entre aspas sem separador ("hardcoded password 'valor'"), fechadas ou
+    # sem fechamento (o resto da linha é mascarado); o trecho antes do valor não
+    # pode consumir a aspa de abertura. O mínimo de 8 caracteres brutos depois da
+    # aspa é checado em _mask_value: uma sequência escapada ocupa dois, não um.
     re.compile(
-        rf"(?i){_KEYWORD}[^\n:='\"]{{0,20}}"
-        r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|["'`]([^\n]*))"""
+        rf"""(?i){_KEYWORD}[^\n:='"`]{{0,20}}"""
+        r"""(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`((?:\\.|[^`\\\n])*)`|["'`]([^\n]*))"""
     ),
 )
 _FREE_TEXT_MIN_CHARS: tuple[int, ...] = (0, 0, 8)
