@@ -322,6 +322,36 @@
       margin-top: 0.35rem;
       font-size: 0.87rem;
     }
+    #checks {
+      margin-top: 1rem;
+    }
+    #checks-list {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 0.5rem;
+      margin-top: 0.5rem;
+    }
+    #checks-list li {
+      display: grid;
+      grid-template-columns: minmax(8rem, 11rem) minmax(0, 1fr);
+      gap: 0.15rem 0.75rem;
+    }
+    #checks-list code {
+      overflow-wrap: anywhere;
+    }
+    #checks-list small {
+      grid-column: 2;
+      color: var(--faint);
+      overflow-wrap: anywhere;
+    }
+    #checks-list [data-status="passed"] {
+      color: var(--signal);
+    }
+    #checks-list [data-status="failed"],
+    #checks-list [data-status="timeout"],
+    #checks-list [data-status="error"] {
+      color: var(--warning, #89551b);
+    }
     .architecture h2 {
       margin-bottom: 0.25rem;
     }
@@ -474,9 +504,30 @@
                 ><input id="review-tests" type="checkbox" />Executar testes
                 desta pasta local</label
               >
+              <label
+                ><input
+                  type="checkbox"
+                  name="review-check"
+                  value="typecheck"
+                />Verificar tipos com o TypeScript do projeto</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  name="review-check"
+                  value="lint"
+                />Verificar lint com o ESLint do projeto</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  name="review-check"
+                  value="coverage"
+                />Medir cobertura com o Vitest ou Jest do projeto</label
+              >
               <small
-                >Execute apenas se confiar no código do projeto. A suíte roda na
-                sua máquina.</small
+                >Marque apenas se confiar no código do projeto: esses comandos
+                rodam na sua máquina, com o que já está em node_modules.</small
               >
             </div>
             <fieldset>
@@ -552,6 +603,10 @@
         Verificações nativas executadas no perfil selecionado.
       </p>
       <ul id="coverage-areas"></ul>
+      <div id="checks" hidden>
+        <h3 id="checks-title">Comandos da revisão</h3>
+        <ul id="checks-list" aria-labelledby="checks-title"></ul>
+      </div>
     </section>
     <section
       class="architecture"
@@ -729,6 +784,11 @@
     let editing;
     const commitInput = document.querySelector("#review-commit");
     const runTests = document.querySelector("#review-tests");
+    const checkInputs = [...document.querySelectorAll("[name=review-check]")];
+    const clearLocalChecks = () => {
+      runTests.checked = false;
+      for (const input of checkInputs) input.checked = false;
+    };
     const networkAudit = document.querySelector("#review-audit");
 
     function updateScope() {
@@ -746,7 +806,7 @@
       document.querySelector("#review-commit-field").hidden = !selected?.branch;
       document.querySelector("#review-tests-field").hidden =
         !selected || Boolean(selected.branch);
-      if (selected?.branch) runTests.checked = false;
+      if (selected?.branch) clearLocalChecks();
       else commitInput.value = "";
     }
     function updateList(selectedId) {
@@ -763,7 +823,7 @@
     }
     project.addEventListener("change", () => {
       commitInput.value = "";
-      runTests.checked = false;
+      clearLocalChecks();
       updateScope();
     });
     updateList();
@@ -1188,6 +1248,27 @@
       coverage.hidden = false;
     }
 
+    function renderChecks(entries) {
+      const list = document.querySelector("#checks-list");
+      list.replaceChildren(
+        ...(entries || []).map((check) => {
+          const item = document.createElement("li");
+          const title = document.createElement("strong");
+          title.textContent = check.label;
+          title.dataset.status = check.status;
+          const command = document.createElement("code");
+          command.textContent = check.command;
+          const detail = document.createElement("small");
+          detail.textContent = [check.file, check.detail]
+            .filter(Boolean)
+            .join(" · ");
+          item.append(title, command, detail);
+          return item;
+        }),
+      );
+      document.querySelector("#checks").hidden = !entries?.length;
+    }
+
     const diagnosis = document.querySelector("#diagnosis");
     const comparison = document.querySelector("#comparison");
     const downloadReview = document.querySelector("#download-review");
@@ -1405,6 +1486,7 @@
           (data.profile.network_audit ? "autorizada" : "desativada");
       }
       renderCoverage(data.coverage);
+      renderChecks(data.checks);
       renderArchitecture(data.architecture);
     }
 
@@ -1432,6 +1514,11 @@
           commit: selected.branch ? commitInput.value.trim() || null : null,
           audit_dependencies: networkAudit.checked,
           run_tests: !selected.branch && runTests.checked,
+          checks: selected.branch
+            ? []
+            : checkInputs
+                .filter((input) => input.checked)
+                .map((input) => input.value),
           tools: [
             ...document.querySelectorAll("[name=review-tool]:checked"),
           ].map((input) => input.value),

@@ -53,6 +53,9 @@ class ReviewRequest(BaseModel):
     commit: str | None = Field(default=None, pattern=r"^(?:[0-9A-Fa-f]{40}|[0-9A-Fa-f]{64})$")
     audit_dependencies: bool = False
     run_tests: bool = False
+    checks: list[Literal["typecheck", "lint", "coverage"]] = Field(
+        default_factory=list, max_length=3
+    )
     tools: list[Literal["ruff", "semgrep", "trivy"]] = Field(default_factory=list, max_length=3)
 
 
@@ -219,7 +222,8 @@ def main() -> None:
             except ValueError:
                 self._json(400, {"error": "Confira o perfil e o SHA completo do commit."})
                 return
-            if (options.commit and not project.branch) or (options.run_tests and project.branch):
+            executes = options.run_tests or bool(options.checks)
+            if (options.commit and not project.branch) or (executes and project.branch):
                 self._json(
                     400,
                     {
@@ -247,6 +251,7 @@ def main() -> None:
                         run_tests=options.run_tests,
                         allow_network_audit=options.audit_dependencies,
                         enabled_tools=tuple(sorted(set(options.tools))),
+                        enabled_checks=tuple(sorted(set(options.checks))),
                         max_findings=2000,
                     )
                     architecture = review_architecture(context)
@@ -300,6 +305,10 @@ def main() -> None:
                 {
                     "id": secrets.token_hex(4),
                     "warnings": report.warnings,
+                    "checks": [
+                        {**item.model_dump(mode="json"), "label": item.status.label}
+                        for item in report.checks
+                    ],
                     "coverage": [entry.model_dump(mode="json") for entry in report.coverage],
                     "suppressed": len(report.findings) - len(findings),
                     "revision": report.revision,

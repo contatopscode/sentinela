@@ -70,12 +70,31 @@ def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, A
     return config, post
 
 
-def test_review_shows_access_and_flow(server: tuple[dict[str, Any], Post]) -> None:
+def test_review_shows_commands_access_and_flow(server: tuple[dict[str, Any], Post]) -> None:
     config, post = server
     assert [item["name"] for item in config["projects"]] == ["project"]
 
     status, result = post("/review", {})
 
     assert status == 200, result
+    assert {(item["command"], item["status"]) for item in result["checks"]} == {
+        ("npm test", "disabled"),
+        ("tsc --noEmit", "disabled"),
+    }
     assert "request-to-sql" in json.dumps(result["priorities"])
     assert "fastify-missing-access-control" in json.dumps(result["priorities"])
+
+
+def test_authorized_check_without_the_tool_is_unavailable(
+    server: tuple[dict[str, Any], Post],
+) -> None:
+    status, result = server[1]("/review", {"checks": ["typecheck"]})
+
+    assert status == 200, result
+    assert ("tsc --noEmit", "unavailable", "Indisponível") in {
+        (item["command"], item["status"], item["label"]) for item in result["checks"]
+    }
+
+
+def test_unknown_check_is_rejected(server: tuple[dict[str, Any], Post]) -> None:
+    assert server[1]("/review", {"checks": ["deploy"]})[0] == 400
