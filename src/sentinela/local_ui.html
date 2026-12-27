@@ -1,708 +1,1489 @@
 <!doctype html>
 <html lang="pt-BR">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sentinela · Nova análise</title>
-<style>
-:root { --ink:var(--foreground,#17352c); --faint:color-mix(in srgb, var(--ink) 74%, var(--background,#fff));
-  --line:var(--border,#ccd9d2); --panel:var(--card,#f4f8f5);
-  --signal:var(--success,#147448); --action:var(--primary,#176346);
-  --action-text:var(--primary-foreground,#fff); color:var(--ink);
-  font:16px/1.5 "Avenir Next", "Trebuchet MS", sans-serif; }
-body { margin:0; } main { margin:0 auto; max-width:52rem; }
-header { display:flex; justify-content:space-between; align-items:center;
-  border-bottom:1px solid var(--line); padding:.8rem 0; gap:1rem; }
-.wordmark { font-weight:750; letter-spacing:.025em; display:flex; align-items:center; gap:.5rem; }
-.wordmark svg { color:var(--signal); } .mode { font-size:.8rem; color:var(--faint); }
-h1 { font:normal clamp(2.3rem,7vw,3.6rem)/1.04 Georgia,serif; letter-spacing:-.055em;
-  margin:1.6rem 0 .45rem; } p { margin:0; }
-.intro { color:var(--faint); margin-bottom:1.4rem; }
-.layout { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:1rem; align-items:start; }
-section, form { border:1px solid var(--line); padding:1rem; border-radius:var(--radius,10px); }
-form { background:var(--panel); } label, dt { font-weight:700; } label { display:block; margin-bottom:.35rem; }
-select, button, input, textarea { font:inherit; border-radius:5px; padding:.65rem .75rem; }
-select, input:not([type=checkbox]), textarea { box-sizing:border-box; width:100%; background:var(--background,#fff); color:var(--ink); border:1px solid var(--line); }
-button { cursor:pointer; background:var(--action); color:var(--action-text); border:0; font-weight:700; }
-button:disabled { cursor:default; opacity:.65; } :focus-visible { outline:2px solid var(--signal); outline-offset:3px; }
-.path { overflow-wrap:anywhere; color:var(--faint); margin:.4rem 0 .85rem; font:.8rem/1.45 ui-monospace,monospace; }
-dl { margin:0 0 1rem; display:grid; gap:.55rem; } dd { margin:0; color:var(--faint); font-size:.87rem; }
-dt { font-size:.8rem; } .limits { border-top:1px solid var(--line); padding-top:.65rem; }
-h2 { font-size:.83rem; letter-spacing:.08em; text-transform:uppercase; margin:0 0 .65rem; }
-#status { font-weight:700; } #detail { margin-top:.2rem; color:var(--faint); font-size:.87rem; }
-#warnings { color:var(--warning,#89551b); } ul { padding-left:1.2rem; overflow-wrap:anywhere; }
-details { margin-top:.75rem; } summary { cursor:pointer; font-weight:700; }
-#findings li { margin-bottom:.65rem; } #findings small { display:block; color:var(--faint); }
-.project-actions, .editor-actions { display:flex; flex-wrap:wrap; gap:.5rem; }
-.project-actions { margin-bottom:1rem; }
-.secondary { background:transparent; color:var(--ink); border:1px solid var(--line); padding:.5rem .65rem; }
-dialog { color:var(--ink); background:var(--panel); border:1px solid var(--line);
-  border-radius:var(--radius,10px); width:min(30rem, 100% - 2rem); padding:0; }
-dialog::backdrop { background:rgba(0,0,0,.55); }
-dialog form { border:0; padding:1.25rem; }
-.field { margin-bottom:.85rem; } .field small { display:block; color:var(--faint); margin-top:.25rem; }
-textarea { min-height:5rem; resize:vertical; }
-#editor-message { margin:.6rem 0; color:var(--warning,#89551b); }
-.architecture, .coverage, .diagnosis, .comparison { margin-top:1rem; }
-.options { margin:0 0 .85rem; }
-.options > div { display:grid; gap:.65rem; margin-top:.75rem; }
-.options fieldset { border:1px solid var(--line); border-radius:6px; margin:0; }
-.options small, .priority-meta { display:block; color:var(--faint); font-size:.83rem; }
-.options input[type=checkbox] { margin-right:.35rem; }
-#priority-list, #remaining-priorities { list-style:none; padding:0; margin:.65rem 0; }
-#priority-list li, #remaining-priorities li { background:var(--panel); padding:.6rem .8rem; margin:.45rem 0; border-radius:6px; }
-#priority-list details, #remaining-priorities details { margin:0; }
-.priority-detail { margin:.55rem 0; }
-.priority-detail dt { margin-top:.35rem; }
-.priority-evidence { padding-left:1.2rem; }
-#priority-list .priority-evidence li, #remaining-priorities .priority-evidence li { padding:0; margin:.25rem 0; }
-#download-review { margin-top:.65rem; }
-.coverage h2 { margin-bottom:.25rem; }
-.coverage ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(14rem,1fr)); gap:.65rem;
-  padding:0; list-style:none; }
-.coverage li { background:var(--panel); border:1px solid var(--line); padding:.7rem; border-radius:6px; }
-.coverage h3 { margin:0; font-size:1rem; }
-.coverage-state { font-size:.83rem; font-weight:700; }
-.coverage-state[data-state="verified"] { color:var(--signal); }
-.coverage-state[data-state="partial"] { color:var(--warning,#89551b); }
-.coverage-state[data-state="not_verified"], .coverage-details { color:var(--faint); }
-.coverage-details { margin-top:.35rem; font-size:.87rem; }
-.architecture h2 { margin-bottom:.25rem; }
-.architecture-controls { display:grid; grid-template-columns:1fr 1fr; gap:.75rem; margin:1rem 0; }
-.architecture-controls > div { min-width:0; }
-.flow { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.65rem; list-style:none; padding:0; }
-.flow li { background:var(--panel); padding:.7rem; border-radius:6px; }
-.flow strong { display:block; font-size:.83rem; margin-bottom:.3rem; }
-.flow code, #contract-evidence { overflow-wrap:anywhere; }
-#architecture-priorities { padding-left:1.25rem; }
-#architecture-priorities li { margin:.25rem 0; }
-#architecture-priorities button { text-align:left; overflow-wrap:anywhere; }
-.contract { border-top:1px solid var(--line); padding-top:.75rem; }
-.contract > * + * { margin-top:.4rem; }
-#architecture-scope { color:var(--faint); }
-#architecture-skipped { max-height:12rem; overflow:auto; }
-@media(max-width:540px) { .architecture-controls, .flow { grid-template-columns:1fr; } }
-#load-branches { margin-bottom:.65rem; }
-#editor-message:empty { display:none; }
-@media(max-width:540px) { .layout { grid-template-columns:1fr; } }
-</style>
-<main>
-  <header>
-    <span class="wordmark"><svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" fill="none"><path d="M12 2 21 6v6c0 4-4 7-9 10-5-3-9-6-9-10V6l9-4Z" stroke="currentColor" stroke-width="1.6"/><path d="m8 12 3 3 5-6" stroke="currentColor" stroke-width="1.6"/></svg>Sentinela</span>
-    <span id="mode" class="mode">Demonstração interativa</span>
-  </header>
-  <h1>Nova análise</h1>
-  <p class="intro">Selecione um projeto local e confira o escopo da análise.</p>
-  <div class="layout">
-    <form id="request">
-      <label for="project">Projeto</label>
-      <select id="project" aria-describedby="path"></select>
-      <p class="path" id="path"></p>
-      <div class="project-actions">
-        <button class="secondary" id="add-project" type="button">Cadastrar projeto</button>
-        <button class="secondary" id="edit-project" type="button">Editar selecionado</button>
-      </div>
-      <dl>
-        <div><dt>Origem</dt><dd id="source-summary">—</dd></div>
-        <div class="limits"><dt>Perfil padrão</dt><dd>Análise estática, com verificações adicionais opcionais.</dd></div>
-        <div><dt>Exclusões adicionais</dt><dd id="exclusions"></dd></div>
-      </dl>
-      <details class="options">
-        <summary>Opções da análise</summary>
-        <div>
-          <div id="review-commit-field" hidden>
-            <label for="review-commit">Commit remoto opcional</label>
-            <input id="review-commit" placeholder="SHA completo" maxlength="64" spellcheck="false">
-            <small>Em branco, usa a ponta atual da branch.</small>
-          </div>
-          <label><input id="review-audit" type="checkbox">Auditar dependências pela rede</label>
-          <div id="review-tests-field" hidden>
-            <label><input id="review-tests" type="checkbox">Executar testes desta pasta local</label>
-            <small>Execute apenas se confiar no código do projeto. A suíte roda na sua máquina.</small>
-          </div>
-          <fieldset>
-            <legend>Ferramentas instaladas no Mac</legend>
-            <label><input type="checkbox" name="review-tool" value="ruff">Ruff (Python)</label>
-            <label><input type="checkbox" name="review-tool" value="semgrep">Semgrep (pode baixar regras)</label>
-            <label><input type="checkbox" name="review-tool" value="trivy">Trivy (pode baixar bases)</label>
-          </fieldset>
-        </div>
-      </details>
-      <button id="submit" type="submit">Solicitar análise</button>
-    </form>
-    <section aria-labelledby="result">
-      <h2 id="result">Execução</h2>
-      <div role="status"><p id="status">Aguardando solicitação</p><p id="detail">O resumo e os avisos aparecem aqui.</p></div>
-      <button class="secondary" id="download-review" type="button" hidden>Baixar diagnóstico</button>
-      <ul id="warnings" hidden></ul>
-      <details id="report" hidden><summary>Ver achados</summary><ul id="findings"></ul></details>
-    </section>
-  </div>
-  <section class="diagnosis" id="diagnosis" aria-labelledby="diagnosis-title" hidden>
-    <h2 id="diagnosis-title">Plano de ação</h2>
-    <p id="plan-summary"></p>
-    <ol id="priority-list"></ol>
-    <details id="plan-more" hidden><summary>Ver demais prioridades</summary>
-      <ol id="remaining-priorities" start="11"></ol>
-    </details>
-  </section>
-  <section class="comparison" id="comparison" aria-labelledby="comparison-title" hidden>
-    <h2 id="comparison-title">Mudanças desde a última revisão</h2>
-    <p id="comparison-summary"></p>
-    <ul id="comparison-items" hidden></ul>
-  </section>
-  <section class="coverage" id="coverage" aria-labelledby="coverage-title" hidden>
-    <h2 id="coverage-title">Cobertura da revisão</h2>
-    <p id="executed-profile">Verificações nativas executadas no perfil selecionado.</p>
-    <ul id="coverage-areas"></ul>
-  </section>
-  <section class="architecture" id="architecture" aria-labelledby="architecture-title" hidden>
-    <h2 id="architecture-title">Arquitetura · rotas Fastify</h2>
-    <p id="architecture-coverage"></p>
-    <p id="architecture-scope"></p>
-    <details id="architecture-omissions" hidden>
-      <summary>Arquivos com cobertura parcial ou indisponível</summary>
-      <ul id="architecture-skipped"></ul>
-    </details>
-    <div id="architecture-map" hidden>
-      <div id="architecture-review-list" hidden>
-        <h3>Rotas para revisar</h3>
-        <ul id="architecture-priorities"></ul>
-      </div>
-      <div class="architecture-controls">
-        <div><label for="flow-module">Módulo</label><select id="flow-module"></select></div>
-        <div><label for="flow-route">Rota</label><select id="flow-route"></select></div>
-      </div>
-      <ol class="flow">
-        <li><strong>Registro do módulo</strong><code id="flow-registration"></code></li>
-        <li><strong>Declaração da rota</strong><code id="flow-declaration"></code></li>
-        <li><strong>Importações locais do módulo</strong><code id="flow-imports"></code></li>
-      </ol>
-      <div class="contract">
-        <h3 id="contract-title">Contrato de entrada</h3>
-        <p id="contract-signals"></p>
-        <p id="contract-evidence"></p>
-        <p id="contract-action"></p>
-        <p id="contract-verify"></p>
-      </div>
-    </div>
-  </section>
-  <dialog id="editor" aria-labelledby="editor-title">
-    <form id="project-form">
-      <h2 id="editor-title">Cadastrar projeto</h2>
-      <div class="field">
-        <label for="project-name">Nome</label>
-        <input id="project-name" maxlength="120" required autofocus>
-      </div>
-      <div class="field">
-        <label for="project-source">Origem</label>
-        <select id="project-source">
-          <option value="local">Pasta local</option>
-          <option value="remote">Repositório remoto · GitHub ou Forgejo</option>
-        </select>
-      </div>
-      <div class="field">
-        <label id="project-path-label" for="project-path">Pasta local</label>
-        <input id="project-path" maxlength="4096" placeholder="~/projetos/meu-projeto" required>
-      </div>
-      <div class="field" id="branch-field" hidden>
-        <button class="secondary" id="load-branches" type="button">Buscar branches</button>
-        <label for="project-branch">Branch</label>
-        <select id="project-branch" disabled></select>
-        <small id="branch-status" role="status">Informe a URL HTTPS de clonagem.</small>
-      </div>
-      <div class="field">
-        <label for="project-excludes">Exclusões adicionais</label>
-        <textarea id="project-excludes" aria-describedby="exclusions-help" spellcheck="false"></textarea>
-        <small id="exclusions-help">Um nome de diretório ou caminho relativo por linha.</small>
-      </div>
-      <p id="editor-message" role="alert"></p>
-      <div class="editor-actions">
-        <button id="save-project" type="submit">Salvar projeto</button>
-        <button class="secondary" id="cancel-project" type="button">Cancelar</button>
-      </div>
-    </form>
-  </dialog>
-</main>
-<script>
-const config = null /* configuração local */;
-const samples = [
-  {id:"demo-1", name:"Projeto exemplo", path:"~/projetos/exemplo", excludes:["fixtures", "dist"]},
-  {id:"demo-2", name:"Biblioteca exemplo", path:"~/projetos/biblioteca", excludes:[]}
-];
-const projects = new Map((config?.projects || samples).map(item => [item.id, item]));
-const project = document.querySelector("#project");
-const path = document.querySelector("#path");
-const submit = document.querySelector("#submit");
-const status = document.querySelector("#status");
-const detail = document.querySelector("#detail");
-const warnings = document.querySelector("#warnings");
-const report = document.querySelector("#report");
-const findings = document.querySelector("#findings");
-const severities = {critical:"Crítica", high:"Alta", medium:"Média", low:"Baixa", info:"Informativa"};
-
-if (config) document.querySelector("#mode").textContent = "Execução local";
-const editor = document.querySelector("#editor");
-const editorTitle = document.querySelector("#editor-title");
-const editorMessage = document.querySelector("#editor-message");
-const editButton = document.querySelector("#edit-project");
-const addButton = document.querySelector("#add-project");
-const nameInput = document.querySelector("#project-name");
-const pathInput = document.querySelector("#project-path");
-const sourceInput = document.querySelector("#project-source");
-const pathLabel = document.querySelector("#project-path-label");
-const branchField = document.querySelector("#branch-field");
-const branchInput = document.querySelector("#project-branch");
-const branchStatus = document.querySelector("#branch-status");
-const loadBranches = document.querySelector("#load-branches");
-const excludesInput = document.querySelector("#project-excludes");
-const saveButton = document.querySelector("#save-project");
-const cancelButton = document.querySelector("#cancel-project");
-let editing;
-const commitInput = document.querySelector("#review-commit");
-const runTests = document.querySelector("#review-tests");
-const networkAudit = document.querySelector("#review-audit");
-
-function updateScope() {
-  const selected = projects.get(project.value);
-  path.textContent = selected?.path || "Cadastre um projeto para começar.";
-  document.querySelector("#source-summary").textContent = selected?.branch
-    ? "Branch " + selected.branch + " · cópia temporária baixada na análise"
-    : selected ? "Arquivos atuais no disco, incluindo alterações ainda sem commit." : "—";
-  document.querySelector("#exclusions").textContent =
-    selected?.excludes.join(", ") || (selected ? "Apenas as exclusões padrão." : "—");
-  editButton.disabled = submit.disabled = !selected;
-  document.querySelector("#review-commit-field").hidden = !selected?.branch;
-  document.querySelector("#review-tests-field").hidden = !selected || Boolean(selected.branch);
-  if (selected?.branch) runTests.checked = false;
-  else commitInput.value = "";
-}
-function updateList(selectedId) {
-  const options = [...projects.values()].map(item => new Option(item.name, item.id));
-  project.replaceChildren(...(options.length ? options : [new Option("Nenhum projeto cadastrado", "")]));
-  if (projects.has(selectedId)) project.value = selectedId;
-  updateScope();
-}
-project.addEventListener("change", () => {
-  commitInput.value = "";
-  runTests.checked = false;
-  updateScope();
-});
-updateList();
-
-let branchRequest = 0;
-function updateSource(branch) {
-  branchRequest += 1;
-  const remote = sourceInput.value === "remote";
-  pathLabel.textContent = remote ? "URL HTTPS do repositório" : "Pasta local";
-  pathInput.placeholder = remote ? "https://servidor/conta/repositorio.git" : "~/projetos/meu-projeto";
-  branchField.hidden = !remote;
-  loadBranches.disabled = false;
-  branchInput.replaceChildren(branch ? new Option(branch, branch) : new Option("Busque as branches", ""));
-  branchInput.disabled = !remote || !branch;
-  branchStatus.textContent = branch ? "Busque novamente para trocar de branch." : "Informe a URL HTTPS de clonagem.";
-}
-sourceInput.addEventListener("change", () => { pathInput.value = ""; updateSource(); });
-pathInput.addEventListener("input", () => updateSource());
-
-loadBranches.addEventListener("click", async () => {
-  if (!pathInput.reportValidity()) return;
-  const url = pathInput.value.trim();
-  const requestedId = ++branchRequest;
-  const previous = branchInput.value;
-  loadBranches.disabled = branchInput.disabled = true;
-  branchStatus.textContent = "Buscando branches…";
-  try {
-    let branches = ["main", "develop"];
-    if (config) {
-      const response = await fetch("/branches", {
-        method:"POST",
-        headers:{"Content-Type":"application/json", "X-Sentinela-Token":config.token},
-        body:JSON.stringify({url})
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      branches = result.branches;
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Sentinela · Nova análise</title>
+  <style>
+    :root {
+      --ink: var(--foreground, #17352c);
+      --faint: color-mix(in srgb, var(--ink) 74%, var(--background, #fff));
+      --line: var(--border, #ccd9d2);
+      --panel: var(--card, #f4f8f5);
+      --signal: var(--success, #147448);
+      --action: var(--primary, #176346);
+      --action-text: var(--primary-foreground, #fff);
+      color: var(--ink);
+      font:
+        16px/1.5 "Avenir Next",
+        "Trebuchet MS",
+        sans-serif;
     }
-    if (requestedId !== branchRequest) return;
-    const first = new Option(branches.length ? "Selecione uma branch" : "Nenhuma branch disponível", "");
-    branchInput.replaceChildren(first, ...branches.map(branch => new Option(branch, branch)));
-    if (branches.includes(previous)) branchInput.value = previous;
-    if (branches.length === 1) branchInput.value = branches[0];
-    branchInput.disabled = branches.length === 0;
-    branchStatus.textContent = branches.length ? "" : "O repositório não possui branches.";
-  } catch (error) {
-    if (requestedId !== branchRequest) return;
-    updateSource(previous);
-    branchStatus.textContent = error instanceof Error ? error.message : "Não foi possível buscar as branches.";
-  } finally {
-    if (requestedId === branchRequest) loadBranches.disabled = false;
-  }
-});
-
-function openEditor(item) {
-  editing = item;
-  editorTitle.textContent = item ? "Editar projeto" : "Cadastrar projeto";
-  nameInput.value = item?.name || "";
-  sourceInput.value = item?.branch ? "remote" : "local";
-  pathInput.value = item?.path || "";
-  updateSource(item?.branch);
-  excludesInput.value = item?.excludes.join("\n") || "";
-  editorMessage.textContent = "";
-  editor.showModal();
-}
-addButton.addEventListener("click", () => openEditor());
-editButton.addEventListener("click", () => openEditor(projects.get(project.value)));
-cancelButton.addEventListener("click", () => editor.close());
-editor.addEventListener("cancel", event => {
-  if (saveButton.disabled) event.preventDefault();
-});
-
-document.querySelector("#project-form").addEventListener("submit", async event => {
-  event.preventDefault();
-  if (saveButton.disabled) return;
-  const remote = sourceInput.value === "remote";
-  if (remote && (branchInput.disabled || !branchInput.value)) {
-    editorMessage.textContent = "Busque e selecione uma branch para continuar.";
-    return;
-  }
-  saveButton.disabled = cancelButton.disabled = true;
-  editorMessage.textContent = "";
-  try {
-    const data = {
-      name: nameInput.value.trim(), path: pathInput.value.trim(),
-      branch: remote ? branchInput.value : null,
-      excludes: excludesInput.value.split("\n").map(line => line.trim()).filter(Boolean)
-    };
-    const id = editing?.id || "";
-    let saved;
-    if (config) {
-      const response = await fetch("/projects", {
-        method:"POST",
-        headers:{"Content-Type":"application/json", "X-Sentinela-Token":config.token,
-          "X-Sentinela-Project":id.startsWith("session-") ? "" : id},
-        body:JSON.stringify(data)
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error);
-      saved = result.project;
-    } else {
-      saved = {...data, id:id || crypto.randomUUID()};
+    body {
+      margin: 0;
     }
-    for (const item of projects.values()) {
-      if (item.id.startsWith("session-") && item.path === saved.path) projects.delete(item.id);
+    main {
+      margin: 0 auto;
+      max-width: 52rem;
     }
-    projects.set(saved.id, saved);
-    updateList(saved.id);
-    editor.close();
-    project.focus();
-  } catch (error) {
-    editorMessage.textContent = error instanceof Error ? error.message : "Não foi possível salvar.";
-  } finally {
-    saveButton.disabled = cancelButton.disabled = false;
-  }
-});
-
-const architecture = document.querySelector("#architecture");
-const flowModule = document.querySelector("#flow-module");
-const flowRoute = document.querySelector("#flow-route");
-const pilotMap = document.querySelector("#architecture-map");
-let modules = [];
-const locationLabel = ({file, line}) => file + ":" + line;
-const routeLabel = route => route.methods.join(", ") + " " + (route.path ?? "(caminho dinâmico)");
-const reviewCandidate = route =>
-  route.body_usage && !route.input_schema && !route.schema_reference && !route.validation_call && !route.local_hooks;
-
-function showRoute() {
-  const module = modules[flowModule.value];
-  const route = module.routes[flowRoute.value];
-  document.querySelector("#flow-registration").textContent =
-    module.registrations.map(({source, prefix, kind}) =>
-      locationLabel(source) + (kind === "call" ? " · chamada ao módulo" : " · register") +
-      (prefix ? " · prefixo " + prefix : "")
-    ).join(" • ") || "Registro direto por importação não identificado.";
-  document.querySelector("#flow-declaration").textContent =
-    routeLabel(route) + " · " + locationLabel(route.origin);
-  document.querySelector("#flow-imports").textContent =
-    module.imports.join(" • ") || "Nenhuma importação relativa resolvida.";
-
-  const signalSchema = route.input_schema ? "Schema de corpo na rota" :
-    route.schema_reference ? "Schema referenciado" : "Schema de corpo não identificado na declaração";
-  const signals = [signalSchema];
-  if (route.local_hooks) signals.push("Hook local declarado");
-  if (route.validation_call) signals.push("Chamada de parse em " + locationLabel(route.validation_call));
-  document.querySelector("#contract-signals").textContent = signals.join(" · ");
-  document.querySelector("#contract-title").textContent = reviewCandidate(route)
-    ? "Revisar validação do corpo" : "Contrato de entrada";
-  document.querySelector("#contract-evidence").textContent = route.body_usage
-    ? "Leitura direta do corpo observada em " + locationLabel(route.body_usage) + "."
-    : "Leitura direta do corpo não identificada no handler inline.";
-  document.querySelector("#contract-action").textContent = reviewCandidate(route)
-    ? "Correção proposta: confirme onde a entrada é validada. Se a validação estiver ausente, declare o schema do corpo ou valide a carga antes de passá-la ao serviço."
-    : route.validation_call
-      ? "A chamada de parse é evidência local. Confira se ela recebe o corpo e se o resultado é usado pelo serviço."
-      : "Validações delegadas e hooks herdados exigem revisão no código.";
-  document.querySelector("#contract-verify").textContent = reviewCandidate(route)
-    ? "Como validar: em um teste da rota, envie um corpo incompatível com o contrato e confira que o serviço não é chamado."
-    : "";
-}
-function selectModule(preferred = -1) {
-  const module = modules[flowModule.value];
-  flowRoute.replaceChildren(...module.routes.map((route, index) => new Option(routeLabel(route), index)));
-  if (preferred === -1) preferred = module.routes.findIndex(reviewCandidate);
-  if (preferred >= 0) flowRoute.value = String(preferred);
-  showRoute();
-}
-flowModule.addEventListener("change", () => selectModule());
-flowRoute.addEventListener("change", showRoute);
-
-function renderArchitecture(data) {
-  if (!data) return;
-  const {languages, parsed_files, skipped_files, partial_files} = data;
-  modules = data.modules;
-  const routes = modules.flatMap(module => module.routes);
-  const bodyRoutes = routes.filter(route => route.body_usage).length;
-  const candidates = routes.filter(reviewCandidate).length;
-  const parseCalls = routes.filter(route => route.body_usage && route.validation_call).length;
-  document.querySelector("#architecture-coverage").textContent =
-    routes.length + " rotas reconhecidas em " + modules.length + " módulos · " +
-    parsed_files + " arquivos JS/TS lidos (" + partial_files.length + " parciais) · " + skipped_files.length + " não lidos";
-  document.querySelector("#architecture-scope").textContent =
-    "Linguagens detectadas: " + (languages.join(", ") || "nenhuma") + ". " +
-    "Leitura direta de corpo em " + bodyRoutes + " rotas, das quais " + parseCalls + " têm chamadas de parse no handler. " +
-    candidates + " candidatas a revisar. " +
-    "O mapa usa declarações e importações estáticas; cobertura de testes e fluxo em execução não foram medidos.";
-  const omissions = document.querySelector("#architecture-omissions");
-  const list = document.querySelector("#architecture-skipped");
-  const limitations = [...partial_files.map(file => file + " · leitura parcial"),
-    ...skipped_files.map(file => file + " · não lido")];
-  list.replaceChildren(...limitations.map(file => {
-    const item = document.createElement("li");
-    item.textContent = file;
-    return item;
-  }));
-  omissions.hidden = limitations.length === 0;
-  const priorities = document.querySelector("#architecture-priorities");
-  priorities.replaceChildren();
-  modules.forEach((module, moduleIndex) => module.routes.forEach((route, routeIndex) => {
-    if (!reviewCandidate(route)) return;
-    const item = document.createElement("li");
-    const button = document.createElement("button");
-    button.className = "secondary";
-    button.type = "button";
-    button.textContent = routeLabel(route) + " · " + locationLabel(route.body_usage);
-    button.addEventListener("click", () => {
-      flowModule.value = String(moduleIndex);
-      selectModule(routeIndex);
-      flowRoute.focus();
-    });
-    item.append(button);
-    priorities.append(item);
-  }));
-  document.querySelector("#architecture-review-list").hidden = candidates === 0;
-  pilotMap.hidden = modules.length === 0;
-  if (!pilotMap.hidden) {
-    flowModule.replaceChildren(...modules.map((module, index) => new Option(module.file, index)));
-    const priority = modules.findIndex(module => module.routes.some(reviewCandidate));
-    const body = modules.findIndex(module => module.routes.some(route => route.body_usage));
-    flowModule.value = String(priority >= 0 ? priority : Math.max(0, body));
-    const preferred = modules[flowModule.value].routes.findIndex(reviewCandidate);
-    const firstBody = modules[flowModule.value].routes.findIndex(route => route.body_usage);
-    selectModule(preferred >= 0 ? preferred : firstBody);
-  }
-  architecture.hidden = false;
-}
-
-const coverage = document.querySelector("#coverage");
-const coverageLabels = {verified:"Verificada", partial:"Parcial", not_verified:"Não verificada"};
-
-function renderCoverage(entries) {
-  if (!entries?.length) return;
-  const items = entries.map(({area, status, details}) => {
-    const tile = document.createElement("li");
-    const title = document.createElement("h3");
-    title.textContent = area;
-    const state = document.createElement("p");
-    state.className = "coverage-state";
-    state.dataset.state = status;
-    state.textContent = coverageLabels[status] ?? status;
-    tile.append(title, state);
-    for (const detail of details) {
-      const description = document.createElement("p");
-      description.className = "coverage-details";
-      description.textContent = detail;
-      tile.append(description);
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--line);
+      padding: 0.8rem 0;
+      gap: 1rem;
     }
-    return tile;
-  });
-  document.querySelector("#coverage-areas").replaceChildren(...items);
-  coverage.hidden = false;
-}
-
-const diagnosis = document.querySelector("#diagnosis");
-const comparison = document.querySelector("#comparison");
-const downloadReview = document.querySelector("#download-review");
-let markdownReport = "";
-
-downloadReview.addEventListener("click", () => {
-  const url = URL.createObjectURL(new Blob([markdownReport], {type:"text/markdown;charset=utf-8"}));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "sentinela-diagnostico.md";
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-});
-
-function priorityRow(item, state, index) {
-  const row = document.createElement("li");
-  const expand = document.createElement("details");
-  const heading = document.createElement("summary");
-  const meta = document.createElement("span");
-  meta.className = "priority-meta";
-  meta.textContent = [severities[item.severity], item.area, item.confidence,
-    ({new:"Nova", persistent:"Persistente"})[state]].filter(Boolean).join(" · ");
-  heading.append(item.title, meta);
-  expand.append(heading);
-  expand.open = index === 0;
-  const details = document.createElement("dl");
-  details.className = "priority-detail";
-  for (const [label, value] of [["Impacto", item.impact], ["Correção proposta", item.correction],
-                                ["Como validar", item.verification]]) {
-    const entry = document.createElement("div");
-    const title = document.createElement("dt");
-    const content = document.createElement("dd");
-    title.textContent = label;
-    content.textContent = value;
-    entry.append(title, content);
-    details.append(entry);
-  }
-  const evidence = document.createElement("ul");
-  evidence.className = "priority-evidence";
-  evidence.setAttribute("aria-label", "Evidências");
-  for (const signal of item.evidence) {
-    const entry = document.createElement("li");
-    const location = signal.file + (signal.line ? ":" + signal.line : "");
-    entry.textContent = [location, signal.source, signal.rule, signal.detail].filter(Boolean).join(" · ");
-    evidence.append(entry);
-  }
-  expand.append(details, evidence);
-  row.append(expand);
-  return row;
-}
-
-function renderPlan(priorities, changes) {
-  if (!priorities) return;
-  const items = priorities.map((item, index) => priorityRow(item, changes?.states[item.key], index));
-  document.querySelector("#plan-summary").textContent = items.length
-    ? items.length + " prioridade(s) nas verificações executadas, ordenadas por severidade."
-    : "Nenhuma prioridade nas verificações executadas. Confira a cobertura.";
-  document.querySelector("#priority-list").replaceChildren(...items.slice(0, 10));
-  document.querySelector("#remaining-priorities").replaceChildren(...items.slice(10));
-  document.querySelector("#plan-more").hidden = items.length <= 10;
-  diagnosis.hidden = false;
-}
-
-function renderComparison(changes) {
-  const summary = document.querySelector("#comparison-summary");
-  const items = document.querySelector("#comparison-items");
-  items.replaceChildren();
-  if (changes) {
-    summary.textContent = "Anterior: " + changes.previous_revision + " · " +
-      changes.new + " nova(s) · " + changes.persistent + " persistente(s) · " +
-      changes.resolved + " resolvida(s) · " + changes.unverified + " não verificável(is)";
-    for (const [label, values] of [["Resolvida", changes.resolved_items],
-                                    ["Não verificável", changes.unverified_items]]) {
-      for (const value of values) {
-        const row = document.createElement("li");
-        row.textContent = label + " · " + value;
-        items.append(row);
+    .wordmark {
+      font-weight: 750;
+      letter-spacing: 0.025em;
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+    .wordmark svg {
+      color: var(--signal);
+    }
+    .mode {
+      font-size: 0.8rem;
+      color: var(--faint);
+    }
+    h1 {
+      font:
+        normal clamp(2.3rem, 7vw, 3.6rem)/1.04 Georgia,
+        serif;
+      letter-spacing: -0.055em;
+      margin: 1.6rem 0 0.45rem;
+    }
+    p {
+      margin: 0;
+    }
+    .intro {
+      color: var(--faint);
+      margin-bottom: 1.4rem;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+      gap: 1rem;
+      align-items: start;
+    }
+    section,
+    form {
+      border: 1px solid var(--line);
+      padding: 1rem;
+      border-radius: var(--radius, 10px);
+    }
+    form {
+      background: var(--panel);
+    }
+    label,
+    dt {
+      font-weight: 700;
+    }
+    label {
+      display: block;
+      margin-bottom: 0.35rem;
+    }
+    select,
+    button,
+    input,
+    textarea {
+      font: inherit;
+      border-radius: 5px;
+      padding: 0.65rem 0.75rem;
+    }
+    select,
+    input:not([type="checkbox"]),
+    textarea {
+      box-sizing: border-box;
+      width: 100%;
+      background: var(--background, #fff);
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    button {
+      cursor: pointer;
+      background: var(--action);
+      color: var(--action-text);
+      border: 0;
+      font-weight: 700;
+    }
+    button:disabled {
+      cursor: default;
+      opacity: 0.65;
+    }
+    :focus-visible {
+      outline: 2px solid var(--signal);
+      outline-offset: 3px;
+    }
+    .path {
+      overflow-wrap: anywhere;
+      color: var(--faint);
+      margin: 0.4rem 0 0.85rem;
+      font:
+        0.8rem/1.45 ui-monospace,
+        monospace;
+    }
+    dl {
+      margin: 0 0 1rem;
+      display: grid;
+      gap: 0.55rem;
+    }
+    dd {
+      margin: 0;
+      color: var(--faint);
+      font-size: 0.87rem;
+    }
+    dt {
+      font-size: 0.8rem;
+    }
+    .limits {
+      border-top: 1px solid var(--line);
+      padding-top: 0.65rem;
+    }
+    h2 {
+      font-size: 0.83rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      margin: 0 0 0.65rem;
+    }
+    #status {
+      font-weight: 700;
+    }
+    #detail {
+      margin-top: 0.2rem;
+      color: var(--faint);
+      font-size: 0.87rem;
+    }
+    #warnings {
+      color: var(--warning, #89551b);
+    }
+    ul {
+      padding-left: 1.2rem;
+      overflow-wrap: anywhere;
+    }
+    details {
+      margin-top: 0.75rem;
+    }
+    summary {
+      cursor: pointer;
+      font-weight: 700;
+    }
+    #findings li {
+      margin-bottom: 0.65rem;
+    }
+    #findings small {
+      display: block;
+      color: var(--faint);
+    }
+    .project-actions,
+    .editor-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+    .project-actions {
+      margin-bottom: 1rem;
+    }
+    .secondary {
+      background: transparent;
+      color: var(--ink);
+      border: 1px solid var(--line);
+      padding: 0.5rem 0.65rem;
+    }
+    dialog {
+      color: var(--ink);
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 10px);
+      width: min(30rem, 100% - 2rem);
+      padding: 0;
+    }
+    dialog::backdrop {
+      background: rgba(0, 0, 0, 0.55);
+    }
+    dialog form {
+      border: 0;
+      padding: 1.25rem;
+    }
+    .field {
+      margin-bottom: 0.85rem;
+    }
+    .field small {
+      display: block;
+      color: var(--faint);
+      margin-top: 0.25rem;
+    }
+    textarea {
+      min-height: 5rem;
+      resize: vertical;
+    }
+    #editor-message {
+      margin: 0.6rem 0;
+      color: var(--warning, #89551b);
+    }
+    .architecture,
+    .coverage,
+    .diagnosis,
+    .comparison {
+      margin-top: 1rem;
+    }
+    .options {
+      margin: 0 0 0.85rem;
+    }
+    .options > div {
+      display: grid;
+      gap: 0.65rem;
+      margin-top: 0.75rem;
+    }
+    .options fieldset {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      margin: 0;
+    }
+    .options small,
+    .priority-meta {
+      display: block;
+      color: var(--faint);
+      font-size: 0.83rem;
+    }
+    .options input[type="checkbox"] {
+      margin-right: 0.35rem;
+    }
+    #priority-list,
+    #remaining-priorities {
+      list-style: none;
+      padding: 0;
+      margin: 0.65rem 0;
+    }
+    #priority-list li,
+    #remaining-priorities li {
+      background: var(--panel);
+      padding: 0.6rem 0.8rem;
+      margin: 0.45rem 0;
+      border-radius: 6px;
+    }
+    #priority-list details,
+    #remaining-priorities details {
+      margin: 0;
+    }
+    .priority-detail {
+      margin: 0.55rem 0;
+    }
+    .priority-detail dt {
+      margin-top: 0.35rem;
+    }
+    .priority-evidence {
+      padding-left: 1.2rem;
+    }
+    #priority-list .priority-evidence li,
+    #remaining-priorities .priority-evidence li {
+      padding: 0;
+      margin: 0.25rem 0;
+    }
+    #download-review {
+      margin-top: 0.65rem;
+    }
+    .coverage h2 {
+      margin-bottom: 0.25rem;
+    }
+    .coverage ul {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+      gap: 0.65rem;
+      padding: 0;
+      list-style: none;
+    }
+    .coverage li {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      padding: 0.7rem;
+      border-radius: 6px;
+    }
+    .coverage h3 {
+      margin: 0;
+      font-size: 1rem;
+    }
+    .coverage-state {
+      font-size: 0.83rem;
+      font-weight: 700;
+    }
+    .coverage-state[data-state="verified"] {
+      color: var(--signal);
+    }
+    .coverage-state[data-state="partial"] {
+      color: var(--warning, #89551b);
+    }
+    .coverage-state[data-state="not_verified"],
+    .coverage-details {
+      color: var(--faint);
+    }
+    .coverage-details {
+      margin-top: 0.35rem;
+      font-size: 0.87rem;
+    }
+    .architecture h2 {
+      margin-bottom: 0.25rem;
+    }
+    .architecture-controls {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.75rem;
+      margin: 1rem 0;
+    }
+    .architecture-controls > div {
+      min-width: 0;
+    }
+    .flow {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+      gap: 0.65rem;
+      list-style: none;
+      padding: 0;
+    }
+    .flow li {
+      background: var(--panel);
+      padding: 0.7rem;
+      border-radius: 6px;
+    }
+    .flow strong {
+      display: block;
+      font-size: 0.83rem;
+      margin-bottom: 0.3rem;
+    }
+    .flow code,
+    #contract-evidence {
+      overflow-wrap: anywhere;
+    }
+    #architecture-priorities {
+      padding-left: 1.25rem;
+    }
+    #architecture-priorities li {
+      margin: 0.25rem 0;
+    }
+    #architecture-priorities button {
+      text-align: left;
+      overflow-wrap: anywhere;
+    }
+    .contract {
+      border-top: 1px solid var(--line);
+      padding-top: 0.75rem;
+    }
+    .contract > * + * {
+      margin-top: 0.4rem;
+    }
+    #architecture-scope {
+      color: var(--faint);
+    }
+    #architecture-skipped {
+      max-height: 12rem;
+      overflow: auto;
+    }
+    @media (max-width: 540px) {
+      .architecture-controls,
+      .flow {
+        grid-template-columns: 1fr;
       }
     }
-  } else {
-    summary.textContent = "Primeira análise registrada para este perfil.";
-  }
-  items.hidden = items.children.length === 0;
-  comparison.hidden = false;
-}
-
-function renderResult(data, name) {
-  status.textContent = "Concluída";
-  const count = data.findings.length;
-  const summary = count === 0 ? "Nenhum achado nas verificações executadas" : count === 1 ? "1 achado reportado" : count + " achados reportados";
-  detail.textContent = name + " · " + summary + " · " + data.duration.toLocaleString("pt-BR", {maximumFractionDigits:2}) + " s · " + data.id + (data.revision ? " · " + (data.commit ? "commit " + data.commit.slice(0, 12) : data.revision) : "");
-  if (data.suppressed) detail.textContent += " · " + data.suppressed + " provável(is) falso(s) positivo(s)";
-  for (const message of data.warnings) {
-    const item = document.createElement("li");
-    item.textContent = message;
-    warnings.append(item);
-  }
-  warnings.hidden = data.warnings.length === 0;
-  for (const finding of data.findings) {
-    const item = document.createElement("li");
-    item.textContent = finding.title;
-    const location = document.createElement("small");
-    const file = finding.file + (finding.line ? ":" + finding.line : "");
-    location.textContent = [severities[finding.severity], file].filter(Boolean).join(" · ");
-    item.append(location);
-    findings.append(item);
-  }
-  report.hidden = count === 0;
-  markdownReport = data.markdown || "";
-  downloadReview.hidden = !markdownReport;
-  renderPlan(data.priorities, data.changes);
-  if (data.priorities) renderComparison(data.changes);
-  if (data.profile) {
-    const external = data.profile.sources_received.join(", ") || "nenhuma";
-    document.querySelector("#executed-profile").textContent =
-      "Verificações nativas do perfil · fontes externas recebidas: " + external +
-      " · testes " + (data.profile.run_tests ? "autorizados" : "desativados") +
-      " · auditoria de dependências " + (data.profile.network_audit ? "autorizada" : "desativada");
-  }
-  renderCoverage(data.coverage);
-  renderArchitecture(data.architecture);
-}
-
-document.querySelector("#request").addEventListener("submit", async event => {
-  event.preventDefault();
-  const selected = projects.get(project.value);
-  if (!selected || submit.disabled) return;
-  submit.disabled = project.disabled = editButton.disabled = addButton.disabled = true;
-  status.textContent = "Em análise";
-  const name = selected.name;
-  detail.textContent = name;
-  coverage.hidden = architecture.hidden = warnings.hidden = report.hidden = true;
-  diagnosis.hidden = comparison.hidden = downloadReview.hidden = true;
-  const options = {
-    commit: selected.branch ? (commitInput.value.trim() || null) : null,
-    audit_dependencies: networkAudit.checked,
-    run_tests: !selected.branch && runTests.checked,
-    tools: [...document.querySelectorAll("[name=review-tool]:checked")].map(input => input.value)
-  };
-  report.open = false;
-  warnings.replaceChildren();
-  findings.replaceChildren();
-  try {
-    if (config) {
-      const response = await fetch("/review", {
-        method:"POST",
-        headers:{"Content-Type":"application/json", "X-Sentinela-Token":config.token,
-          "X-Sentinela-Project":selected.id},
-        body:JSON.stringify(options)
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error);
-      renderResult(data, name);
-    } else {
-      await new Promise(resolve => setTimeout(resolve, 450));
-      renderResult({id:"DEMO", duration:.42, warnings:["Amostra: um arquivo ficou fora do limite de leitura."],
-        findings:[{title:"Possível credencial escrita no código", severity:"high", file:"src/config.py", line:12}]}, name);
+    #load-branches {
+      margin-bottom: 0.65rem;
     }
-  } catch (error) {
-    status.textContent = "Falhou";
-    detail.textContent = error instanceof Error ? error.message : "Não foi possível concluir a análise.";
-  } finally {
-    addButton.disabled = project.disabled = false;
-    updateScope();
-  }
-});
-</script>
+    #editor-message:empty {
+      display: none;
+    }
+    @media (max-width: 540px) {
+      .layout {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+  <main>
+    <header>
+      <span class="wordmark"
+        ><svg
+          aria-hidden="true"
+          width="23"
+          height="23"
+          viewBox="0 0 24 24"
+          fill="none"
+        >
+          <path
+            d="M12 2 21 6v6c0 4-4 7-9 10-5-3-9-6-9-10V6l9-4Z"
+            stroke="currentColor"
+            stroke-width="1.6"
+          />
+          <path
+            d="m8 12 3 3 5-6"
+            stroke="currentColor"
+            stroke-width="1.6"
+          /></svg
+        >Sentinela</span
+      >
+      <span id="mode" class="mode">Demonstração interativa</span>
+    </header>
+    <h1>Nova análise</h1>
+    <p class="intro">
+      Selecione um projeto local e confira o escopo da análise.
+    </p>
+    <div class="layout">
+      <form id="request">
+        <label for="project">Projeto</label>
+        <select id="project" aria-describedby="path"></select>
+        <p class="path" id="path"></p>
+        <div class="project-actions">
+          <button class="secondary" id="add-project" type="button">
+            Cadastrar projeto
+          </button>
+          <button class="secondary" id="edit-project" type="button">
+            Editar selecionado
+          </button>
+        </div>
+        <dl>
+          <div>
+            <dt>Origem</dt>
+            <dd id="source-summary">—</dd>
+          </div>
+          <div class="limits">
+            <dt>Perfil padrão</dt>
+            <dd>Análise estática, com verificações adicionais opcionais.</dd>
+          </div>
+          <div>
+            <dt>Exclusões adicionais</dt>
+            <dd id="exclusions"></dd>
+          </div>
+        </dl>
+        <details class="options">
+          <summary>Opções da análise</summary>
+          <div>
+            <div id="review-commit-field" hidden>
+              <label for="review-commit">Commit remoto opcional</label>
+              <input
+                id="review-commit"
+                placeholder="SHA completo"
+                maxlength="64"
+                spellcheck="false"
+              />
+              <small>Em branco, usa a ponta atual da branch.</small>
+            </div>
+            <label
+              ><input id="review-audit" type="checkbox" />Auditar dependências
+              pela rede</label
+            >
+            <div id="review-tests-field" hidden>
+              <label
+                ><input id="review-tests" type="checkbox" />Executar testes
+                desta pasta local</label
+              >
+              <small
+                >Execute apenas se confiar no código do projeto. A suíte roda na
+                sua máquina.</small
+              >
+            </div>
+            <fieldset>
+              <legend>Ferramentas instaladas no Mac</legend>
+              <label
+                ><input type="checkbox" name="review-tool" value="ruff" />Ruff
+                (Python)</label
+              >
+              <label
+                ><input
+                  type="checkbox"
+                  name="review-tool"
+                  value="semgrep"
+                />Semgrep (pode baixar regras)</label
+              >
+              <label
+                ><input type="checkbox" name="review-tool" value="trivy" />Trivy
+                (pode baixar bases)</label
+              >
+            </fieldset>
+          </div>
+        </details>
+        <button id="submit" type="submit">Solicitar análise</button>
+      </form>
+      <section aria-labelledby="result">
+        <h2 id="result">Execução</h2>
+        <div role="status">
+          <p id="status">Aguardando solicitação</p>
+          <p id="detail">O resumo e os avisos aparecem aqui.</p>
+        </div>
+        <button class="secondary" id="download-review" type="button" hidden>
+          Baixar diagnóstico
+        </button>
+        <ul id="warnings" hidden></ul>
+        <details id="report" hidden>
+          <summary>Ver achados</summary>
+          <ul id="findings"></ul>
+        </details>
+      </section>
+    </div>
+    <section
+      class="diagnosis"
+      id="diagnosis"
+      aria-labelledby="diagnosis-title"
+      hidden
+    >
+      <h2 id="diagnosis-title">Plano de ação</h2>
+      <p id="plan-summary"></p>
+      <ol id="priority-list"></ol>
+      <details id="plan-more" hidden>
+        <summary>Ver demais prioridades</summary>
+        <ol id="remaining-priorities" start="11"></ol>
+      </details>
+    </section>
+    <section
+      class="comparison"
+      id="comparison"
+      aria-labelledby="comparison-title"
+      hidden
+    >
+      <h2 id="comparison-title">Mudanças desde a última revisão</h2>
+      <p id="comparison-summary"></p>
+      <ul id="comparison-items" hidden></ul>
+    </section>
+    <section
+      class="coverage"
+      id="coverage"
+      aria-labelledby="coverage-title"
+      hidden
+    >
+      <h2 id="coverage-title">Cobertura da revisão</h2>
+      <p id="executed-profile">
+        Verificações nativas executadas no perfil selecionado.
+      </p>
+      <ul id="coverage-areas"></ul>
+    </section>
+    <section
+      class="architecture"
+      id="architecture"
+      aria-labelledby="architecture-title"
+      hidden
+    >
+      <h2 id="architecture-title">Arquitetura · rotas Fastify</h2>
+      <p id="architecture-coverage"></p>
+      <p id="architecture-scope"></p>
+      <details id="architecture-omissions" hidden>
+        <summary>Arquivos com cobertura parcial ou indisponível</summary>
+        <ul id="architecture-skipped"></ul>
+      </details>
+      <div id="architecture-map" hidden>
+        <div id="architecture-review-list" hidden>
+          <h3>Rotas para revisar</h3>
+          <ul id="architecture-priorities"></ul>
+        </div>
+        <div class="architecture-controls">
+          <div>
+            <label for="flow-module">Módulo</label
+            ><select id="flow-module"></select>
+          </div>
+          <div>
+            <label for="flow-route">Rota</label
+            ><select id="flow-route"></select>
+          </div>
+        </div>
+        <ol class="flow">
+          <li>
+            <strong>Registro do módulo</strong
+            ><code id="flow-registration"></code>
+          </li>
+          <li>
+            <strong>Declaração da rota</strong
+            ><code id="flow-declaration"></code>
+          </li>
+          <li>
+            <strong>Importações locais do módulo</strong
+            ><code id="flow-imports"></code>
+          </li>
+          <li>
+            <strong>Destino do corpo da requisição</strong
+            ><code id="flow-destinations"></code>
+          </li>
+        </ol>
+        <div class="contract">
+          <h3 id="contract-title">Contrato de entrada</h3>
+          <p id="contract-signals"></p>
+          <p id="contract-evidence"></p>
+          <p id="contract-action"></p>
+          <p id="contract-verify"></p>
+        </div>
+        <div class="contract">
+          <h3>Controle de acesso</h3>
+          <p id="access-state"></p>
+          <p id="access-evidence"></p>
+        </div>
+        <div class="contract">
+          <h3>Fluxo da entrada</h3>
+          <p id="flow-state"></p>
+          <ul id="flow-paths" hidden></ul>
+        </div>
+      </div>
+    </section>
+    <dialog id="editor" aria-labelledby="editor-title">
+      <form id="project-form">
+        <h2 id="editor-title">Cadastrar projeto</h2>
+        <div class="field">
+          <label for="project-name">Nome</label>
+          <input id="project-name" maxlength="120" required autofocus />
+        </div>
+        <div class="field">
+          <label for="project-source">Origem</label>
+          <select id="project-source">
+            <option value="local">Pasta local</option>
+            <option value="remote">
+              Repositório remoto · GitHub ou Forgejo
+            </option>
+          </select>
+        </div>
+        <div class="field">
+          <label id="project-path-label" for="project-path">Pasta local</label>
+          <input
+            id="project-path"
+            maxlength="4096"
+            placeholder="~/projetos/meu-projeto"
+            required
+          />
+        </div>
+        <div class="field" id="branch-field" hidden>
+          <button class="secondary" id="load-branches" type="button">
+            Buscar branches
+          </button>
+          <label for="project-branch">Branch</label>
+          <select id="project-branch" disabled></select>
+          <small id="branch-status" role="status"
+            >Informe a URL HTTPS de clonagem.</small
+          >
+        </div>
+        <div class="field">
+          <label for="project-excludes">Exclusões adicionais</label>
+          <textarea
+            id="project-excludes"
+            aria-describedby="exclusions-help"
+            spellcheck="false"
+          ></textarea>
+          <small id="exclusions-help"
+            >Um nome de diretório ou caminho relativo por linha.</small
+          >
+        </div>
+        <p id="editor-message" role="alert"></p>
+        <div class="editor-actions">
+          <button id="save-project" type="submit">Salvar projeto</button>
+          <button class="secondary" id="cancel-project" type="button">
+            Cancelar
+          </button>
+        </div>
+      </form>
+    </dialog>
+  </main>
+  <script>
+    const config = /* configuração local */ null;
+    const samples = [
+      {
+        id: "demo-1",
+        name: "Projeto exemplo",
+        path: "~/projetos/exemplo",
+        excludes: ["fixtures", "dist"],
+      },
+      {
+        id: "demo-2",
+        name: "Biblioteca exemplo",
+        path: "~/projetos/biblioteca",
+        excludes: [],
+      },
+    ];
+    const projects = new Map(
+      (config?.projects || samples).map((item) => [item.id, item]),
+    );
+    const project = document.querySelector("#project");
+    const path = document.querySelector("#path");
+    const submit = document.querySelector("#submit");
+    const status = document.querySelector("#status");
+    const detail = document.querySelector("#detail");
+    const warnings = document.querySelector("#warnings");
+    const report = document.querySelector("#report");
+    const findings = document.querySelector("#findings");
+    const severities = {
+      critical: "Crítica",
+      high: "Alta",
+      medium: "Média",
+      low: "Baixa",
+      info: "Informativa",
+    };
+
+    if (config) document.querySelector("#mode").textContent = "Execução local";
+    const editor = document.querySelector("#editor");
+    const editorTitle = document.querySelector("#editor-title");
+    const editorMessage = document.querySelector("#editor-message");
+    const editButton = document.querySelector("#edit-project");
+    const addButton = document.querySelector("#add-project");
+    const nameInput = document.querySelector("#project-name");
+    const pathInput = document.querySelector("#project-path");
+    const sourceInput = document.querySelector("#project-source");
+    const pathLabel = document.querySelector("#project-path-label");
+    const branchField = document.querySelector("#branch-field");
+    const branchInput = document.querySelector("#project-branch");
+    const branchStatus = document.querySelector("#branch-status");
+    const loadBranches = document.querySelector("#load-branches");
+    const excludesInput = document.querySelector("#project-excludes");
+    const saveButton = document.querySelector("#save-project");
+    const cancelButton = document.querySelector("#cancel-project");
+    let editing;
+    const commitInput = document.querySelector("#review-commit");
+    const runTests = document.querySelector("#review-tests");
+    const networkAudit = document.querySelector("#review-audit");
+
+    function updateScope() {
+      const selected = projects.get(project.value);
+      path.textContent = selected?.path || "Cadastre um projeto para começar.";
+      document.querySelector("#source-summary").textContent = selected?.branch
+        ? "Branch " + selected.branch + " · cópia temporária baixada na análise"
+        : selected
+          ? "Arquivos atuais no disco, incluindo alterações ainda sem commit."
+          : "—";
+      document.querySelector("#exclusions").textContent =
+        selected?.excludes.join(", ") ||
+        (selected ? "Apenas as exclusões padrão." : "—");
+      editButton.disabled = submit.disabled = !selected;
+      document.querySelector("#review-commit-field").hidden = !selected?.branch;
+      document.querySelector("#review-tests-field").hidden =
+        !selected || Boolean(selected.branch);
+      if (selected?.branch) runTests.checked = false;
+      else commitInput.value = "";
+    }
+    function updateList(selectedId) {
+      const options = [...projects.values()].map(
+        (item) => new Option(item.name, item.id),
+      );
+      project.replaceChildren(
+        ...(options.length
+          ? options
+          : [new Option("Nenhum projeto cadastrado", "")]),
+      );
+      if (projects.has(selectedId)) project.value = selectedId;
+      updateScope();
+    }
+    project.addEventListener("change", () => {
+      commitInput.value = "";
+      runTests.checked = false;
+      updateScope();
+    });
+    updateList();
+
+    let branchRequest = 0;
+    function updateSource(branch) {
+      branchRequest += 1;
+      const remote = sourceInput.value === "remote";
+      pathLabel.textContent = remote
+        ? "URL HTTPS do repositório"
+        : "Pasta local";
+      pathInput.placeholder = remote
+        ? "https://servidor/conta/repositorio.git"
+        : "~/projetos/meu-projeto";
+      branchField.hidden = !remote;
+      loadBranches.disabled = false;
+      branchInput.replaceChildren(
+        branch
+          ? new Option(branch, branch)
+          : new Option("Busque as branches", ""),
+      );
+      branchInput.disabled = !remote || !branch;
+      branchStatus.textContent = branch
+        ? "Busque novamente para trocar de branch."
+        : "Informe a URL HTTPS de clonagem.";
+    }
+    sourceInput.addEventListener("change", () => {
+      pathInput.value = "";
+      updateSource();
+    });
+    pathInput.addEventListener("input", () => updateSource());
+
+    loadBranches.addEventListener("click", async () => {
+      if (!pathInput.reportValidity()) return;
+      const url = pathInput.value.trim();
+      const requestedId = ++branchRequest;
+      const previous = branchInput.value;
+      loadBranches.disabled = branchInput.disabled = true;
+      branchStatus.textContent = "Buscando branches…";
+      try {
+        let branches = ["main", "develop"];
+        if (config) {
+          const response = await fetch("/branches", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-Sentinela-Token": config.token,
+            },
+            body: JSON.stringify({ url }),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error);
+          branches = result.branches;
+        }
+        if (requestedId !== branchRequest) return;
+        const first = new Option(
+          branches.length
+            ? "Selecione uma branch"
+            : "Nenhuma branch disponível",
+          "",
+        );
+        branchInput.replaceChildren(
+          first,
+          ...branches.map((branch) => new Option(branch, branch)),
+        );
+        if (branches.includes(previous)) branchInput.value = previous;
+        if (branches.length === 1) branchInput.value = branches[0];
+        branchInput.disabled = branches.length === 0;
+        branchStatus.textContent = branches.length
+          ? ""
+          : "O repositório não possui branches.";
+      } catch (error) {
+        if (requestedId !== branchRequest) return;
+        updateSource(previous);
+        branchStatus.textContent =
+          error instanceof Error
+            ? error.message
+            : "Não foi possível buscar as branches.";
+      } finally {
+        if (requestedId === branchRequest) loadBranches.disabled = false;
+      }
+    });
+
+    function openEditor(item) {
+      editing = item;
+      editorTitle.textContent = item ? "Editar projeto" : "Cadastrar projeto";
+      nameInput.value = item?.name || "";
+      sourceInput.value = item?.branch ? "remote" : "local";
+      pathInput.value = item?.path || "";
+      updateSource(item?.branch);
+      excludesInput.value = item?.excludes.join("\n") || "";
+      editorMessage.textContent = "";
+      editor.showModal();
+    }
+    addButton.addEventListener("click", () => openEditor());
+    editButton.addEventListener("click", () =>
+      openEditor(projects.get(project.value)),
+    );
+    cancelButton.addEventListener("click", () => editor.close());
+    editor.addEventListener("cancel", (event) => {
+      if (saveButton.disabled) event.preventDefault();
+    });
+
+    document
+      .querySelector("#project-form")
+      .addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (saveButton.disabled) return;
+        const remote = sourceInput.value === "remote";
+        if (remote && (branchInput.disabled || !branchInput.value)) {
+          editorMessage.textContent =
+            "Busque e selecione uma branch para continuar.";
+          return;
+        }
+        saveButton.disabled = cancelButton.disabled = true;
+        editorMessage.textContent = "";
+        try {
+          const data = {
+            name: nameInput.value.trim(),
+            path: pathInput.value.trim(),
+            branch: remote ? branchInput.value : null,
+            excludes: excludesInput.value
+              .split("\n")
+              .map((line) => line.trim())
+              .filter(Boolean),
+          };
+          const id = editing?.id || "";
+          let saved;
+          if (config) {
+            const response = await fetch("/projects", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Sentinela-Token": config.token,
+                "X-Sentinela-Project": id.startsWith("session-") ? "" : id,
+              },
+              body: JSON.stringify(data),
+            });
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error);
+            saved = result.project;
+          } else {
+            saved = { ...data, id: id || crypto.randomUUID() };
+          }
+          for (const item of projects.values()) {
+            if (item.id.startsWith("session-") && item.path === saved.path)
+              projects.delete(item.id);
+          }
+          projects.set(saved.id, saved);
+          updateList(saved.id);
+          editor.close();
+          project.focus();
+        } catch (error) {
+          editorMessage.textContent =
+            error instanceof Error ? error.message : "Não foi possível salvar.";
+        } finally {
+          saveButton.disabled = cancelButton.disabled = false;
+        }
+      });
+
+    const architecture = document.querySelector("#architecture");
+    const flowModule = document.querySelector("#flow-module");
+    const flowRoute = document.querySelector("#flow-route");
+    const pilotMap = document.querySelector("#architecture-map");
+    let modules = [];
+    const locationLabel = ({ file, line }) => file + ":" + line;
+    const routeLabel = (route) =>
+      route.methods.join(", ") + " " + (route.path ?? "(caminho dinâmico)");
+    const reviewCandidate = (route) =>
+      route.body_usage &&
+      !route.input_schema &&
+      !route.schema_reference &&
+      !route.validation_call;
+
+    const accessLabels = {
+      identified: "Controle identificado no código",
+      named: "Controle sugerido apenas pelo nome; confirme o que ele faz",
+      unknown: "Inconclusivo: parte do caminho da rota não pôde ser lida",
+      absent:
+        "Nenhum controle identificado na rota, nos hooks herdados ou no handler",
+    };
+    const flowLabels = {
+      followed: "Entrada acompanhada até o fim do código resolvido",
+      partial: "Acompanhamento parcial: a rota passou do limite de leitura",
+      unresolved: "Handler não localizado; o fluxo não foi verificado",
+    };
+    const sinkLabels = {
+      "request-to-sql": "texto de consulta SQL",
+      "request-to-shell": "comando do sistema",
+      "request-to-eval": "código avaliado",
+      "request-to-html": "resposta HTML",
+    };
+
+    function showSecurity(route) {
+      const { access, flows, flow_status } = route;
+      document.querySelector("#access-state").textContent =
+        accessLabels[access.state] + ".";
+      document.querySelector("#access-evidence").textContent = [
+        access.authentication &&
+          "Autenticação em " + locationLabel(access.authentication),
+        access.authorization &&
+          "Autorização em " + locationLabel(access.authorization),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      document.querySelector("#flow-state").textContent =
+        flowLabels[flow_status] +
+        (flows.length
+          ? "."
+          : flow_status === "unresolved"
+            ? "."
+            : ". Nenhuma chegada a SQL, comando, eval ou HTML identificada.");
+      const paths = document.querySelector("#flow-paths");
+      paths.replaceChildren(
+        ...flows.map((flow) => {
+          const item = document.createElement("li");
+          item.textContent =
+            flow.origin +
+            " chega a " +
+            sinkLabels[flow.rule] +
+            ": " +
+            flow.steps.map(locationLabel).join(" → ") +
+            (flow.validated ? " (há validação de formato no caminho)" : "");
+          return item;
+        }),
+      );
+      paths.hidden = flows.length === 0;
+    }
+
+    function showRoute() {
+      const module = modules[flowModule.value];
+      const route = module.routes[flowRoute.value];
+      document.querySelector("#flow-registration").textContent =
+        module.registrations
+          .map(
+            ({ source, prefix, kind }) =>
+              locationLabel(source) +
+              (kind === "call" ? " · chamada ao módulo" : " · register") +
+              (prefix ? " · prefixo " + prefix : ""),
+          )
+          .join(" • ") || "Registro direto por importação não identificado.";
+      document.querySelector("#flow-declaration").textContent =
+        routeLabel(route) + " · " + locationLabel(route.origin);
+      document.querySelector("#flow-imports").textContent =
+        module.imports.join(" • ") || "Nenhuma importação relativa resolvida.";
+      document.querySelector("#flow-destinations").textContent =
+        route.body_destinations
+          .map(([place, file]) => locationLabel(place) + " → " + file)
+          .join(" • ") || "Nenhuma chamada a outro arquivo recebe o corpo.";
+      showSecurity(route);
+
+      const signalSchema = route.input_schema
+        ? "Schema de corpo na rota"
+        : route.schema_reference
+          ? "Schema referenciado"
+          : "Schema de corpo não identificado na declaração";
+      const signals = [signalSchema];
+      if (route.local_hooks) signals.push("Hook local declarado");
+      if (route.validation_call)
+        signals.push(
+          "Chamada de parse em " + locationLabel(route.validation_call),
+        );
+      document.querySelector("#contract-signals").textContent =
+        signals.join(" · ");
+      document.querySelector("#contract-title").textContent = reviewCandidate(
+        route,
+      )
+        ? "Revisar validação do corpo"
+        : "Contrato de entrada";
+      document.querySelector("#contract-evidence").textContent =
+        route.body_usage
+          ? "Leitura direta do corpo observada em " +
+            locationLabel(route.body_usage) +
+            "."
+          : "Leitura direta do corpo não identificada no handler inline.";
+      document.querySelector("#contract-action").textContent = reviewCandidate(
+        route,
+      )
+        ? "Correção proposta: confirme onde a entrada é validada. Se a validação estiver ausente, declare o schema do corpo ou valide a carga antes de passá-la ao serviço."
+        : route.validation_call
+          ? "A chamada de parse é evidência local. Confira se ela recebe o corpo e se o resultado é usado pelo serviço."
+          : "Validações delegadas e hooks herdados exigem revisão no código.";
+      document.querySelector("#contract-verify").textContent = reviewCandidate(
+        route,
+      )
+        ? "Como validar: em um teste da rota, envie um corpo incompatível com o contrato e confira que o serviço não é chamado."
+        : "";
+    }
+    function selectModule(preferred = -1) {
+      const module = modules[flowModule.value];
+      flowRoute.replaceChildren(
+        ...module.routes.map(
+          (route, index) => new Option(routeLabel(route), index),
+        ),
+      );
+      if (preferred === -1)
+        preferred = module.routes.findIndex(reviewCandidate);
+      if (preferred >= 0) flowRoute.value = String(preferred);
+      showRoute();
+    }
+    flowModule.addEventListener("change", () => selectModule());
+    flowRoute.addEventListener("change", showRoute);
+
+    function renderArchitecture(data) {
+      if (!data) return;
+      const { languages, parsed_files, skipped_files, partial_files } = data;
+      modules = data.modules;
+      const routes = modules.flatMap((module) => module.routes);
+      const bodyRoutes = routes.filter((route) => route.body_usage).length;
+      const candidates = routes.filter(reviewCandidate).length;
+      const parseCalls = routes.filter(
+        (route) => route.body_usage && route.validation_call,
+      ).length;
+      document.querySelector("#architecture-coverage").textContent =
+        routes.length +
+        " rotas reconhecidas em " +
+        modules.length +
+        " módulos · " +
+        parsed_files +
+        " arquivos JS/TS lidos (" +
+        partial_files.length +
+        " parciais) · " +
+        skipped_files.length +
+        " não lidos";
+      document.querySelector("#architecture-scope").textContent =
+        "Linguagens detectadas: " +
+        (languages.join(", ") || "nenhuma") +
+        ". " +
+        "Leitura direta de corpo em " +
+        bodyRoutes +
+        " rotas, das quais " +
+        parseCalls +
+        " têm chamadas de parse no handler. " +
+        candidates +
+        " candidatas a revisar. " +
+        "O mapa usa declarações e importações estáticas; nada foi executado.";
+      const omissions = document.querySelector("#architecture-omissions");
+      const list = document.querySelector("#architecture-skipped");
+      const limitations = [
+        ...partial_files.map((file) => file + " · leitura parcial"),
+        ...skipped_files.map((file) => file + " · não lido"),
+      ];
+      list.replaceChildren(
+        ...limitations.map((file) => {
+          const item = document.createElement("li");
+          item.textContent = file;
+          return item;
+        }),
+      );
+      omissions.hidden = limitations.length === 0;
+      const priorities = document.querySelector("#architecture-priorities");
+      priorities.replaceChildren();
+      modules.forEach((module, moduleIndex) =>
+        module.routes.forEach((route, routeIndex) => {
+          if (!reviewCandidate(route)) return;
+          const item = document.createElement("li");
+          const button = document.createElement("button");
+          button.className = "secondary";
+          button.type = "button";
+          button.textContent =
+            routeLabel(route) + " · " + locationLabel(route.body_usage);
+          button.addEventListener("click", () => {
+            flowModule.value = String(moduleIndex);
+            selectModule(routeIndex);
+            flowRoute.focus();
+          });
+          item.append(button);
+          priorities.append(item);
+        }),
+      );
+      document.querySelector("#architecture-review-list").hidden =
+        candidates === 0;
+      pilotMap.hidden = modules.length === 0;
+      if (!pilotMap.hidden) {
+        flowModule.replaceChildren(
+          ...modules.map((module, index) => new Option(module.file, index)),
+        );
+        const priority = modules.findIndex((module) =>
+          module.routes.some(reviewCandidate),
+        );
+        const body = modules.findIndex((module) =>
+          module.routes.some((route) => route.body_usage),
+        );
+        flowModule.value = String(priority >= 0 ? priority : Math.max(0, body));
+        const preferred =
+          modules[flowModule.value].routes.findIndex(reviewCandidate);
+        const firstBody = modules[flowModule.value].routes.findIndex(
+          (route) => route.body_usage,
+        );
+        selectModule(preferred >= 0 ? preferred : firstBody);
+      }
+      architecture.hidden = false;
+    }
+
+    const coverage = document.querySelector("#coverage");
+    const coverageLabels = {
+      verified: "Verificada",
+      partial: "Parcial",
+      not_verified: "Não verificada",
+    };
+
+    function renderCoverage(entries) {
+      if (!entries?.length) return;
+      const items = entries.map(({ area, status, details }) => {
+        const tile = document.createElement("li");
+        const title = document.createElement("h3");
+        title.textContent = area;
+        const state = document.createElement("p");
+        state.className = "coverage-state";
+        state.dataset.state = status;
+        state.textContent = coverageLabels[status] ?? status;
+        tile.append(title, state);
+        for (const detail of details) {
+          const description = document.createElement("p");
+          description.className = "coverage-details";
+          description.textContent = detail;
+          tile.append(description);
+        }
+        return tile;
+      });
+      document.querySelector("#coverage-areas").replaceChildren(...items);
+      coverage.hidden = false;
+    }
+
+    const diagnosis = document.querySelector("#diagnosis");
+    const comparison = document.querySelector("#comparison");
+    const downloadReview = document.querySelector("#download-review");
+    let markdownReport = "";
+
+    downloadReview.addEventListener("click", () => {
+      const url = URL.createObjectURL(
+        new Blob([markdownReport], { type: "text/markdown;charset=utf-8" }),
+      );
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "sentinela-diagnostico.md";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    });
+
+    let triageScope = null;
+    let triagedKeys = new Set();
+    function priorityRow(item, state, index) {
+      const row = document.createElement("li");
+      const expand = document.createElement("details");
+      const heading = document.createElement("summary");
+      const meta = document.createElement("span");
+      meta.className = "priority-meta";
+      meta.textContent = [
+        severities[item.severity],
+        item.area,
+        item.confidence,
+        { new: "Nova", persistent: "Persistente" }[state],
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      heading.append(item.title, meta);
+      expand.append(heading);
+      expand.open = index === 0;
+      const details = document.createElement("dl");
+      details.className = "priority-detail";
+      for (const [label, value] of [
+        ["Por que esta prioridade", item.rationale],
+        ["Impacto", item.impact],
+        ["Correção proposta", item.correction],
+        ["Como validar", item.verification],
+      ]) {
+        const entry = document.createElement("div");
+        const title = document.createElement("dt");
+        const content = document.createElement("dd");
+        title.textContent = label;
+        content.textContent = value;
+        entry.append(title, content);
+        details.append(entry);
+      }
+      const evidence = document.createElement("ul");
+      evidence.className = "priority-evidence";
+      evidence.setAttribute("aria-label", "Evidências");
+      for (const signal of item.evidence) {
+        const entry = document.createElement("li");
+        const location = signal.file + (signal.line ? ":" + signal.line : "");
+        entry.textContent = [
+          location,
+          signal.source,
+          signal.rule,
+          signal.detail,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        evidence.append(entry);
+      }
+      expand.append(details, evidence);
+      if (config && triageScope) {
+        const label = document.createElement("label");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = triagedKeys.has(item.key);
+        checkbox.addEventListener("change", async () => {
+          checkbox.disabled = true;
+          try {
+            const response = await fetch("/triage", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Sentinela-Token": config.token,
+              },
+              body: JSON.stringify({
+                scope: triageScope,
+                key: item.key,
+                marked: checkbox.checked,
+              }),
+            });
+            if (!response.ok) throw new Error();
+            if (checkbox.checked) triagedKeys.add(item.key);
+            else triagedKeys.delete(item.key);
+          } catch (_) {
+            checkbox.checked = !checkbox.checked;
+            alert("Não foi possível salvar a classificação.");
+          } finally {
+            checkbox.disabled = false;
+          }
+        });
+        label.append(checkbox, " Marcar como falso positivo");
+        expand.append(label);
+      }
+      row.append(expand);
+      return row;
+    }
+
+    function renderPlan(priorities, changes) {
+      if (!priorities) return;
+      const items = priorities.map((item, index) =>
+        priorityRow(item, changes?.states[item.key], index),
+      );
+      document.querySelector("#plan-summary").textContent = items.length
+        ? items.length +
+          " prioridade(s) nas verificações executadas, ordenadas por severidade."
+        : "Nenhuma prioridade nas verificações executadas. Confira a cobertura.";
+      document
+        .querySelector("#priority-list")
+        .replaceChildren(...items.slice(0, 10));
+      document
+        .querySelector("#remaining-priorities")
+        .replaceChildren(...items.slice(10));
+      document.querySelector("#plan-more").hidden = items.length <= 10;
+      diagnosis.hidden = false;
+    }
+
+    function renderComparison(changes) {
+      const summary = document.querySelector("#comparison-summary");
+      const items = document.querySelector("#comparison-items");
+      items.replaceChildren();
+      if (changes) {
+        summary.textContent =
+          "Anterior: " +
+          changes.previous_revision +
+          " · " +
+          changes.new +
+          " nova(s) · " +
+          changes.persistent +
+          " persistente(s) · " +
+          changes.resolved +
+          " resolvida(s) · " +
+          changes.unverified +
+          " não verificável(is)";
+        for (const [label, values] of [
+          ["Resolvida", changes.resolved_items],
+          ["Não verificável", changes.unverified_items],
+        ]) {
+          for (const value of values) {
+            const row = document.createElement("li");
+            row.textContent = label + " · " + value;
+            items.append(row);
+          }
+        }
+      } else {
+        summary.textContent = "Primeira análise registrada para este perfil.";
+      }
+      items.hidden = items.children.length === 0;
+      comparison.hidden = false;
+    }
+
+    function renderResult(data, name) {
+      status.textContent = "Concluída";
+      const count = data.findings.length;
+      const summary =
+        count === 0
+          ? "Nenhum achado nas verificações executadas"
+          : count === 1
+            ? "1 achado reportado"
+            : count + " achados reportados";
+      detail.textContent =
+        name +
+        " · " +
+        summary +
+        " · " +
+        data.duration.toLocaleString("pt-BR", { maximumFractionDigits: 2 }) +
+        " s · " +
+        data.id +
+        (data.revision
+          ? " · " +
+            (data.commit ? "commit " + data.commit.slice(0, 12) : data.revision)
+          : "");
+      if (data.suppressed)
+        detail.textContent +=
+          " · " + data.suppressed + " provável(is) falso(s) positivo(s)";
+      for (const message of data.warnings) {
+        const item = document.createElement("li");
+        item.textContent = message;
+        warnings.append(item);
+      }
+      warnings.hidden = data.warnings.length === 0;
+      for (const finding of data.findings) {
+        const item = document.createElement("li");
+        item.textContent = finding.title;
+        const location = document.createElement("small");
+        const file = finding.file + (finding.line ? ":" + finding.line : "");
+        location.textContent = [severities[finding.severity], file]
+          .filter(Boolean)
+          .join(" · ");
+        item.append(location);
+        findings.append(item);
+      }
+      report.hidden = count === 0;
+      markdownReport = data.markdown || "";
+      downloadReview.hidden = !markdownReport;
+      triageScope = data.scope || null;
+      triagedKeys = new Set(data.false_positives || []);
+      renderPlan(data.priorities, data.changes);
+      if (data.priorities) renderComparison(data.changes);
+      if (data.profile) {
+        const external = data.profile.sources_received.join(", ") || "nenhuma";
+        document.querySelector("#executed-profile").textContent =
+          "Verificações nativas do perfil · fontes externas recebidas: " +
+          external +
+          " · testes " +
+          (data.profile.run_tests ? "autorizados" : "desativados") +
+          " · auditoria de dependências " +
+          (data.profile.network_audit ? "autorizada" : "desativada");
+      }
+      renderCoverage(data.coverage);
+      renderArchitecture(data.architecture);
+    }
+
+    document
+      .querySelector("#request")
+      .addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const selected = projects.get(project.value);
+        if (!selected || submit.disabled) return;
+        submit.disabled =
+          project.disabled =
+          editButton.disabled =
+          addButton.disabled =
+            true;
+        status.textContent = "Em análise";
+        const name = selected.name;
+        detail.textContent = name;
+        coverage.hidden =
+          architecture.hidden =
+          warnings.hidden =
+          report.hidden =
+            true;
+        diagnosis.hidden = comparison.hidden = downloadReview.hidden = true;
+        const options = {
+          commit: selected.branch ? commitInput.value.trim() || null : null,
+          audit_dependencies: networkAudit.checked,
+          run_tests: !selected.branch && runTests.checked,
+          tools: [
+            ...document.querySelectorAll("[name=review-tool]:checked"),
+          ].map((input) => input.value),
+        };
+        report.open = false;
+        warnings.replaceChildren();
+        findings.replaceChildren();
+        try {
+          if (config) {
+            const response = await fetch("/review", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-Sentinela-Token": config.token,
+                "X-Sentinela-Project": selected.id,
+              },
+              body: JSON.stringify(options),
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error);
+            renderResult(data, name);
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, 450));
+            renderResult(
+              {
+                id: "DEMO",
+                duration: 0.42,
+                warnings: [
+                  "Amostra: um arquivo ficou fora do limite de leitura.",
+                ],
+                findings: [
+                  {
+                    title: "Possível credencial escrita no código",
+                    severity: "high",
+                    file: "src/config.py",
+                    line: 12,
+                  },
+                ],
+              },
+              name,
+            );
+          }
+        } catch (error) {
+          status.textContent = "Falhou";
+          detail.textContent =
+            error instanceof Error
+              ? error.message
+              : "Não foi possível concluir a análise.";
+        } finally {
+          addButton.disabled = project.disabled = false;
+          updateScope();
+        }
+      });
+  </script>
 </html>

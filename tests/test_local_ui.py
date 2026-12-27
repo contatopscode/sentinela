@@ -1,0 +1,81 @@
+"""Interface local: página configurada e solicitações de revisão pelo servidor real."""
+
+from __future__ import annotations
+
+import json
+import re
+import socket
+import sys
+import threading
+import time
+from collections.abc import Callable
+from http.client import HTTPConnection
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from sentinela import local_ui
+
+Post = Callable[[str, dict[str, object]], tuple[int, dict[str, Any]]]
+
+
+def test_page_has_the_place_where_the_server_writes_the_configuration() -> None:
+    page = files("sentinela").joinpath("local_ui.html").read_text(encoding="utf-8")
+    assert page.count(f"const config = {local_ui.CONFIG_MARKER};") == 1
+
+
+@pytest.fixture
+def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], Post]:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "package.json").write_text('{"scripts": {"test": "exit 0"}}', encoding="utf-8")
+    (project / "tsconfig.json").write_text("{}", encoding="utf-8")
+    (project / "app.ts").write_text(
+        "import fastify from 'fastify';\nconst app = fastify();\n"
+        "app.post('/x', async (req) => db.query(`SELECT a FROM t WHERE b='${req.body.b}'`));\n",
+        encoding="utf-8",
+    )
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    monkeypatch.setenv("SENTINELA_PROJECTS_DB", str(tmp_path / "projects.sqlite3"))
+    monkeypatch.setattr(sys, "argv", ["local_ui", str(project), "--port", str(port)])
+    threading.Thread(target=local_ui.main, daemon=True).start()
+
+    def request(method: str, path: str, body: str | None, token: str) -> tuple[int, str]:
+        connection = HTTPConnection("127.0.0.1", port, timeout=30)
+        headers = {"Origin": f"http://127.0.0.1:{port}", "X-Sentinela-Token": token}
+        if token:
+            headers["X-Sentinela-Project"] = config["projects"][0]["id"]
+        connection.request(method, path, body, headers)
+        response = connection.getresponse()
+        return response.status, response.read().decode()
+
+    for _ in range(100):
+        try:
+            page = request("GET", "/", None, "")[1]
+            break
+        except ConnectionRefusedError:
+            time.sleep(0.05)
+    match = re.search(r"const config = (\{.*\});", page)
+    assert match is not None
+    config = json.loads(match[1])
+
+    def post(path: str, data: dict[str, object]) -> tuple[int, dict[str, Any]]:
+        status, text = request("POST", path, json.dumps(data), config["token"])
+        return status, json.loads(text)
+
+    return config, post
+
+
+def test_review_shows_access_and_flow(server: tuple[dict[str, Any], Post]) -> None:
+    config, post = server
+    assert [item["name"] for item in config["projects"]] == ["project"]
+
+    status, result = post("/review", {})
+
+    assert status == 200, result
+    assert "request-to-sql" in json.dumps(result["priorities"])
+    assert "fastify-missing-access-control" in json.dumps(result["priorities"])

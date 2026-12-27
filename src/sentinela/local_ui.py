@@ -34,8 +34,17 @@ from sentinela.review_history import scope_key, snapshot
 _HOST = "127.0.0.1"
 
 
+CONFIG_MARKER = "/* configuração local */ null"
+
+
 class BranchRequest(BaseModel):
     url: str
+
+
+class TriageRequest(BaseModel):
+    scope: str = Field(pattern=r"^[0-9a-f]{16}$")
+    key: str = Field(pattern=r"^[0-9a-f]{16}$")
+    marked: bool
 
 
 class ReviewRequest(BaseModel):
@@ -115,7 +124,7 @@ def main() -> None:
             config = json.dumps(
                 {"token": token, "projects": [project.model_dump() for project in projects]}
             ).replace("<", "\\u003c")
-            html = page.replace("null /* configuração local */", config, 1)
+            html = page.replace(CONFIG_MARKER, config, 1)
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
 
         def do_POST(self) -> None:
@@ -132,6 +141,14 @@ def main() -> None:
                 self._list_branches()
             elif self.path == "/review":
                 self._review_project()
+            elif self.path == "/triage":
+                try:
+                    data = TriageRequest.model_validate_json(self._body())
+                    registry.set_false_positive(data.scope, data.key, data.marked)
+                except (ValueError, sqlite3.Error):
+                    self._json(400, {"error": "Não foi possível salvar a classificação."})
+                    return
+                self._json(200, {"ok": True})
             else:
                 self._json(404, {"error": "Solicitação desconhecida."})
 
@@ -206,7 +223,8 @@ def main() -> None:
                 self._json(
                     400,
                     {
-                        "error": "SHA personalizado exige origem remota. Testes só rodam em pastas locais."
+                        "error": "SHA personalizado exige origem remota. Testes, tipos, lint e "
+                        "cobertura só rodam em pastas locais."
                     },
                 )
                 return
@@ -287,6 +305,8 @@ def main() -> None:
                     "revision": report.revision,
                     "profile": report.profile.model_dump(mode="json") if report.profile else None,
                     "priorities": [item.model_dump(mode="json") for item in report.priorities],
+                    "scope": scope,
+                    "false_positives": sorted(registry.triaged(scope)),
                     "changes": report.changes.model_dump(mode="json") if report.changes else None,
                     "markdown": markdown.render(report, include_findings=False),
                     "commit": commit,
