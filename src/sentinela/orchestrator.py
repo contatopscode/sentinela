@@ -21,7 +21,11 @@ from sentinela.analyzers.typescript import (
     STRUCTURE_SOURCE,
     TypeScriptAnalyzer,
 )
-from sentinela.architecture_review import ArchitectureReview, review_architecture
+from sentinela.architecture_review import (
+    ArchitectureReview,
+    review_architecture,
+    route_flow_findings,
+)
 from sentinela.classify.base import Classifier
 from sentinela.collector import AnalysisContext
 from sentinela.coverage import build_coverage
@@ -33,6 +37,7 @@ from sentinela.guardrails import (
 )
 from sentinela.masking import mask_text
 from sentinela.models import ExecutionMetadata, Finding, Report, ReviewProfile
+from sentinela.request_flow import SOURCE as FLOW_SOURCE
 
 
 def review(
@@ -98,21 +103,27 @@ def review(
     tools_warnings.extend(security_warnings)
     external_findings, external_sources = _external_findings(context, tools_warnings)
     findings.extend(external_findings)
+    routes = architecture
     if (
-        architecture is None
+        routes is None
         and context.script_files
-        and "architecture" in context.enabled_analyzers
+        and {"architecture", "security"} & set(context.enabled_analyzers)
     ):
         try:
-            architecture = review_architecture(context)
+            routes = review_architecture(context)
         except (OSError, RuntimeError, ValueError) as exc:
             tools_warnings.append(f"Analisador architecture falhou: {type(exc).__name__}")
+    if "architecture" in context.enabled_analyzers:
+        architecture = routes
+    if routes is not None and "security" in context.enabled_analyzers:
+        findings.extend(route_flow_findings(routes))
     coverage = build_coverage(
         context,
         security,
         qa,
         performance,
         architecture,
+        routes,
         typescript,
         security_warnings,
         qa_warnings,
@@ -193,6 +204,13 @@ def review(
         },
         "architecture": architecture is not None
         and not (architecture.partial_files or architecture.skipped_files),
+        # Rota que saiu do alcance não prova que o fluxo foi corrigido.
+        FLOW_SOURCE: "security" in context.enabled_analyzers
+        and routes is not None
+        and not (routes.partial_files or routes.skipped_files)
+        and all(
+            route.flow_status == "followed" for module in routes.modules for route in module.routes
+        ),
     }
     checks = tuple(check for check, available in completed.items() if available)
     return report.model_copy(

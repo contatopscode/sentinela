@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 from sentinela.analyzers.performance import PerformanceAnalyzer
 from sentinela.analyzers.qa import QAAnalyzer
 from sentinela.analyzers.security import SecurityAnalyzer
@@ -10,6 +12,7 @@ from sentinela.architecture_review import ArchitectureReview
 from sentinela.collector import AnalysisContext
 from sentinela.guardrails import AVISO_ARQUIVO_OMITIDO, AVISO_DIRETORIO_OMITIDO
 from sentinela.models import CoverageEntry, CoverageStatus
+from sentinela.route_access import AccessState
 
 _VERIFIED = CoverageStatus.VERIFIED
 _PARTIAL = CoverageStatus.PARTIAL
@@ -26,12 +29,13 @@ def build_coverage(
     qa: QAAnalyzer,
     performance: PerformanceAnalyzer,
     architecture: ArchitectureReview | None,
+    routes: ArchitectureReview | None,
     typescript: TypeScriptAnalyzer,
     security_warnings: list[str],
     qa_warnings: list[str],
 ) -> tuple[CoverageEntry, ...]:
     return (
-        _security(context, security, typescript, security_warnings),
+        _security(context, security, typescript, routes, security_warnings),
         _dependencies(context, security),
         _quality(context, qa, typescript, qa_warnings),
         _architecture(architecture),
@@ -43,6 +47,7 @@ def _security(
     context: AnalysisContext,
     analyzer: SecurityAnalyzer,
     typescript: TypeScriptAnalyzer,
+    routes: ArchitectureReview | None,
     warnings: list[str],
 ) -> CoverageEntry:
     area = "Segurança"
@@ -68,13 +73,43 @@ def _security(
     if context.script_files:
         details.append(
             f"Regras estruturais JS/TS aplicadas a {typescript.files_parsed} de "
-            f"{len(context.script_files)} arquivo(s), sem rastrear o fluxo dos dados."
+            f"{len(context.script_files)} arquivo(s)."
         )
+        details.extend(_route_details(routes))
         limited = True
     if not context.python_files and not context.script_files:
         details.append("A cobertura nativa ficou restrita à varredura de segredos.")
         limited = True
     return _entry(area, _PARTIAL if limited else _VERIFIED, *details)
+
+
+def _route_details(review: ArchitectureReview | None) -> tuple[str, ...]:
+    routes = [route for module in review.modules for route in module.routes] if review else []
+    if not routes:
+        return (
+            (
+                "Fluxo de dados e controle de acesso não foram verificados: nenhuma rota Fastify "
+                "reconhecida."
+            ),
+        )
+    flow = Counter(route.flow_status for route in routes)
+    access = Counter(route.access.state for route in routes)
+    return (
+        (
+            f"Entrada da requisição acompanhada em {flow['followed']} de {len(routes)} rota(s) "
+            f"Fastify até SQL, comandos, eval e HTML; {flow['partial']} parcial(is) e "
+            f"{flow['unresolved']} com handler não localizado."
+        ),
+        (
+            f"Controle de acesso: identificado em {access[AccessState.IDENTIFIED]} rota(s), só pelo "
+            f"nome em {access[AccessState.NAMED]}, não identificado em {access[AccessState.ABSENT]} e "
+            f"inconclusivo em {access[AccessState.UNKNOWN]}."
+        ),
+        (
+            "O acompanhamento para em chamadas não resolvidas, como dependências injetadas; a "
+            "ausência de alertas não comprova que a rota é segura."
+        ),
+    )
 
 
 def _dependencies(context: AnalysisContext, analyzer: SecurityAnalyzer) -> CoverageEntry:

@@ -79,6 +79,34 @@ class ProjectRegistry:
                     scope TEXT PRIMARY KEY, snapshot TEXT NOT NULL
                 )"""
             )
+            connection.execute("""CREATE TABLE IF NOT EXISTS priority_triage (
+                scope TEXT NOT NULL, priority_key TEXT NOT NULL,
+                PRIMARY KEY (scope, priority_key))""")
+
+    def triaged(self, scope: str) -> set[str]:
+        with closing(sqlite3.connect(self.database)) as connection:
+            return {
+                row[0]
+                for row in connection.execute(
+                    "SELECT priority_key FROM priority_triage WHERE scope = ?", (scope,)
+                )
+            }
+
+    def set_false_positive(self, scope: str, key: str, marked: bool) -> None:
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            row = connection.execute(
+                "SELECT snapshot FROM review_history WHERE scope = ?", (scope,)
+            ).fetchone()
+            if row is None or key not in ReviewSnapshot.model_validate_json(row[0]).priorities:
+                raise ValueError("Achado não encontrado no histórico deste perfil.")
+            if marked:
+                connection.execute(
+                    "INSERT OR IGNORE INTO priority_triage VALUES (?, ?)", (scope, key)
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM priority_triage WHERE scope = ? AND priority_key = ?", (scope, key)
+                )
 
     def record_review(self, report: Report, current: ReviewSnapshot) -> ReviewChanges | None:
         with closing(sqlite3.connect(self.database)) as connection, connection:

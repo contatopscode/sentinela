@@ -99,6 +99,7 @@ class Priority(BaseModel):
     severity: Severity
     title: str
     confidence: str
+    rationale: str = ""
     impact: str
     correction: str
     verification: str

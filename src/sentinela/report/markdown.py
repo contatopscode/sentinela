@@ -79,6 +79,7 @@ def render(
                     "",
                     f"### [{item.severity.value.upper()}] {item.title}{label}",
                     f"- Área: {item.area}. Confiança: {item.confidence}.",
+                    f"- Justificativa da prioridade: {item.rationale}",
                     f"- Impacto: {item.impact}",
                     f"- Correção: {item.correction}",
                     f"- Validação: {item.verification}",
