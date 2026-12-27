@@ -8,6 +8,7 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ### Adicionado
 
+- Interface local: **Análises anteriores** reabre o resultado completo das execuções guardadas de cada projeto (`SENTINELA_HISTORY_LIMIT`, padrão 30), plano de ação e achados ganham filtros, e a comparação explica a diferença entre resolvidas e não verificáveis.
 - Fluxo da entrada em rotas Fastify, entre arquivos, até SQL, comandos do sistema, `eval` e HTML (`request-to-sql`, `request-to-shell`, `request-to-eval`, `request-to-html`), com o caminho percorrido no achado.
 - Controle de acesso por rota Fastify, com hooks herdados, plugins e decorators: prioridades `fastify-missing-access-control` e `fastify-object-access`, para revisão manual.
 - Regras `jwt-unsigned-algorithm`, `sql-raw-interpolation` e `new Function` em `dynamic-eval`.

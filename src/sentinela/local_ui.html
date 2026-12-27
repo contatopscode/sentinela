@@ -284,6 +284,60 @@
     #download-review {
       margin-top: 0.65rem;
     }
+    .history {
+      margin-top: 1rem;
+    }
+    #history-list {
+      list-style: none;
+      padding: 0;
+      margin: 0.65rem 0 0;
+      max-height: 17rem;
+      overflow: auto;
+    }
+    #history-list li {
+      margin: 3px 3px 0.45rem;
+    }
+    #history-list button {
+      width: 100%;
+      text-align: left;
+      font-weight: 400;
+      overflow-wrap: anywhere;
+    }
+    #history-list button[aria-current="true"] {
+      border-color: var(--signal);
+      background: var(--panel);
+    }
+    #history-list strong,
+    #history-list small {
+      display: block;
+    }
+    #history-list small,
+    #history-message,
+    #comparison-items p {
+      color: var(--faint);
+      font-size: 0.87rem;
+    }
+    .filters {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+      gap: 0.5rem;
+      margin: 0.65rem 0;
+    }
+    .filters label {
+      margin: 0;
+      font-size: 0.83rem;
+    }
+    .filters select,
+    .filters input:not([type="checkbox"]) {
+      display: block;
+      margin-top: 0.2rem;
+      padding: 0.4rem 0.5rem;
+      font-weight: 400;
+    }
+    #comparison-items h3 {
+      margin: 0.75rem 0 0;
+      font-size: 1rem;
+    }
     .coverage h2 {
       margin-bottom: 0.25rem;
     }
@@ -564,10 +618,35 @@
         <ul id="warnings" hidden></ul>
         <details id="report" hidden>
           <summary>Ver achados</summary>
+          <div class="filters">
+            <label
+              >Severidade<select id="finding-severity"></select
+            ></label>
+            <label
+              >Buscar<input
+                id="finding-text"
+                type="search"
+                placeholder="Título ou arquivo"
+            /></label>
+          </div>
+          <p id="finding-count" role="status"></p>
           <ul id="findings"></ul>
+          <button class="secondary" id="finding-more" type="button" hidden>
+            Mostrar mais
+          </button>
         </details>
       </section>
     </div>
+    <section
+      class="history"
+      id="history"
+      aria-labelledby="history-title"
+      hidden
+    >
+      <h2 id="history-title">Análises anteriores</h2>
+      <p id="history-message" role="status"></p>
+      <ul id="history-list"></ul>
+    </section>
     <section
       class="diagnosis"
       id="diagnosis"
@@ -575,7 +654,30 @@
       hidden
     >
       <h2 id="diagnosis-title">Plano de ação</h2>
-      <p id="plan-summary"></p>
+      <p id="plan-summary" role="status"></p>
+      <div class="filters" id="plan-filters">
+        <label
+          >Severidade<select id="plan-severity"></select
+        ></label>
+        <label
+          >Área<select id="plan-area"></select
+        ></label>
+        <label
+          >Situação<select id="plan-state">
+            <option value="">Todas</option>
+            <option value="new">Novas</option>
+            <option value="persistent">Persistentes</option>
+            <option value="open">Sem marcação de falso positivo</option>
+            <option value="triaged">Marcadas como falso positivo</option>
+          </select></label
+        >
+        <label
+          >Buscar<input
+            id="plan-text"
+            type="search"
+            placeholder="Título, arquivo ou regra"
+        /></label>
+      </div>
       <ol id="priority-list"></ol>
       <details id="plan-more" hidden>
         <summary>Ver demais prioridades</summary>
@@ -588,9 +690,9 @@
       aria-labelledby="comparison-title"
       hidden
     >
-      <h2 id="comparison-title">Mudanças desde a última revisão</h2>
+      <h2 id="comparison-title">Mudanças desde a revisão anterior</h2>
       <p id="comparison-summary"></p>
-      <ul id="comparison-items" hidden></ul>
+      <div id="comparison-items" hidden></div>
     </section>
     <section
       class="coverage"
@@ -825,6 +927,8 @@
       commitInput.value = "";
       clearLocalChecks();
       updateScope();
+      resetResult();
+      loadHistory();
     });
     updateList();
 
@@ -974,6 +1078,8 @@
           }
           projects.set(saved.id, saved);
           updateList(saved.id);
+          resetResult();
+          loadHistory();
           editor.close();
           project.focus();
         } catch (error) {
@@ -1287,6 +1393,8 @@
 
     let triageScope = null;
     let triagedKeys = new Set();
+    // Quem lê classificações do servidor espera antes as que ainda estão sendo gravadas.
+    const pendingTriage = new Set();
     function priorityRow(item, state, index) {
       const row = document.createElement("li");
       const expand = document.createElement("details");
@@ -1338,11 +1446,12 @@
       }
       expand.append(details, evidence);
       if (config && triageScope) {
+        const scope = triageScope;
         const label = document.createElement("label");
         const checkbox = document.createElement("input");
         checkbox.type = "checkbox";
         checkbox.checked = triagedKeys.has(item.key);
-        checkbox.addEventListener("change", async () => {
+        const saveTriage = async () => {
           checkbox.disabled = true;
           try {
             const response = await fetch("/triage", {
@@ -1352,20 +1461,30 @@
                 "X-Sentinela-Token": config.token,
               },
               body: JSON.stringify({
-                scope: triageScope,
+                scope,
                 key: item.key,
                 marked: checkbox.checked,
               }),
             });
             if (!response.ok) throw new Error();
+            // Outra análise pode ter sido aberta enquanto a resposta não chegava.
+            if (scope !== triageScope) return;
             if (checkbox.checked) triagedKeys.add(item.key);
             else triagedKeys.delete(item.key);
+            const visible = row.isConnected;
+            showPlan();
+            if (visible && !row.isConnected) planState.focus();
           } catch (_) {
             checkbox.checked = !checkbox.checked;
             alert("Não foi possível salvar a classificação.");
           } finally {
             checkbox.disabled = false;
           }
+        };
+        checkbox.addEventListener("change", () => {
+          const saving = saveTriage();
+          pendingTriage.add(saving);
+          saving.finally(() => pendingTriage.delete(saving));
         });
         label.append(checkbox, " Marcar como falso positivo");
         expand.append(label);
@@ -1374,23 +1493,134 @@
       return row;
     }
 
-    function renderPlan(priorities, changes) {
-      if (!priorities) return;
-      const items = priorities.map((item, index) =>
-        priorityRow(item, changes?.states[item.key], index),
-      );
-      document.querySelector("#plan-summary").textContent = items.length
-        ? items.length +
-          " prioridade(s) nas verificações executadas, ordenadas por severidade."
-        : "Nenhuma prioridade nas verificações executadas. Confira a cobertura.";
+    const planSeverity = document.querySelector("#plan-severity");
+    const planArea = document.querySelector("#plan-area");
+    const planState = document.querySelector("#plan-state");
+    const planText = document.querySelector("#plan-text");
+    const matches = (text, parts) =>
+      parts.join(" ").toLowerCase().includes(text.value.trim().toLowerCase());
+    const severityOptions = (items) => [
+      new Option("Todas", ""),
+      ...Object.keys(severities)
+        .map((key) => [
+          key,
+          items.filter((item) => item.severity === key).length,
+        ])
+        .filter(([, count]) => count)
+        .map(([key, count]) => new Option(severities[key] + " (" + count + ")", key)),
+    ];
+    let plan = [];
+
+    function showPlan() {
+      const wanted = planState.value;
+      for (const { item, row } of plan) {
+        const checkbox = row.querySelector("input[type=checkbox]");
+        if (checkbox && !checkbox.disabled)
+          checkbox.checked = triagedKeys.has(item.key);
+      }
+      const shown = plan.filter(({ item, state }) => {
+        const marked = triagedKeys.has(item.key);
+        return (
+          (!planSeverity.value || item.severity === planSeverity.value) &&
+          (!planArea.value || item.area === planArea.value) &&
+          (!wanted ||
+            (wanted === "open" && !marked) ||
+            (wanted === "triaged" && marked) ||
+            wanted === state) &&
+          matches(planText, [
+            item.title,
+            ...item.evidence.flatMap((signal) => [signal.file, signal.rule]),
+          ])
+        );
+      });
+      document.querySelector("#plan-summary").textContent = !plan.length
+        ? "Nenhuma prioridade nas verificações executadas. Confira a cobertura."
+        : shown.length < plan.length
+          ? shown.length + " de " + plan.length + " prioridade(s) com os filtros."
+          : plan.length +
+            " prioridade(s) nas verificações executadas, ordenadas por severidade.";
+      const rows = shown.map(({ row }) => row);
       document
         .querySelector("#priority-list")
-        .replaceChildren(...items.slice(0, 10));
+        .replaceChildren(...rows.slice(0, 10));
       document
         .querySelector("#remaining-priorities")
-        .replaceChildren(...items.slice(10));
-      document.querySelector("#plan-more").hidden = items.length <= 10;
+        .replaceChildren(...rows.slice(10));
+      document.querySelector("#plan-more").hidden = rows.length <= 10;
+    }
+    for (const input of [planSeverity, planArea, planState, planText])
+      input.addEventListener("input", showPlan);
+
+    function renderPlan(priorities, changes) {
+      if (!priorities) return;
+      plan = priorities.map((item, index) => {
+        const state = changes?.states[item.key];
+        return { item, state, row: priorityRow(item, state, index) };
+      });
+      planSeverity.replaceChildren(...severityOptions(priorities));
+      planArea.replaceChildren(
+        new Option("Todas", ""),
+        ...[...new Set(priorities.map((item) => item.area))]
+          .sort()
+          .map((area) => new Option(area, area)),
+      );
+      planState.value = planText.value = "";
+      document.querySelector("#plan-filters").hidden = plan.length < 2;
+      showPlan();
       diagnosis.hidden = false;
+    }
+
+    const findingSeverity = document.querySelector("#finding-severity");
+    const findingText = document.querySelector("#finding-text");
+    const findingMore = document.querySelector("#finding-more");
+    const FINDING_PAGE = 50;
+    let allFindings = [];
+    let findingLimit = FINDING_PAGE;
+
+    function showFindings() {
+      const shown = allFindings.filter(
+        (item) =>
+          (!findingSeverity.value || item.severity === findingSeverity.value) &&
+          matches(findingText, [item.title, item.file]),
+      );
+      const visible = shown.slice(0, findingLimit);
+      document.querySelector("#finding-count").textContent =
+        "Mostrando " + visible.length + " de " + shown.length + ".";
+      findings.replaceChildren(
+        ...visible.map((finding) => {
+          const item = document.createElement("li");
+          item.textContent = finding.title;
+          const location = document.createElement("small");
+          const file = finding.file + (finding.line ? ":" + finding.line : "");
+          location.textContent = [severities[finding.severity], file]
+            .filter(Boolean)
+            .join(" · ");
+          item.append(location);
+          return item;
+        }),
+      );
+      findingMore.hidden = shown.length <= findingLimit;
+    }
+    for (const input of [findingSeverity, findingText])
+      input.addEventListener("input", () => {
+        findingLimit = FINDING_PAGE;
+        showFindings();
+      });
+    findingMore.addEventListener("click", () => {
+      findingLimit += FINDING_PAGE;
+      showFindings();
+      if (findingMore.hidden) findingText.focus();
+    });
+
+    function renderFindings(items) {
+      const order = Object.keys(severities);
+      allFindings = [...items].sort(
+        (a, b) => order.indexOf(a.severity) - order.indexOf(b.severity),
+      );
+      findingSeverity.replaceChildren(...severityOptions(items));
+      findingText.value = "";
+      findingLimit = FINDING_PAGE;
+      showFindings();
     }
 
     function renderComparison(changes) {
@@ -1410,15 +1640,32 @@
           " resolvida(s) · " +
           changes.unverified +
           " não verificável(is)";
-        for (const [label, values] of [
-          ["Resolvida", changes.resolved_items],
-          ["Não verificável", changes.unverified_items],
+        for (const [label, note, values] of [
+          [
+            "Resolvidas",
+            "A verificação que as encontrou rodou de novo e não as encontrou mais.",
+            changes.resolved_items,
+          ],
+          [
+            "Não verificáveis",
+            "Não dá para afirmar que foram corrigidas: a verificação não concluiu desta vez ou o achado foi descartado do relatório.",
+            changes.unverified_items,
+          ],
         ]) {
-          for (const value of values) {
-            const row = document.createElement("li");
-            row.textContent = label + " · " + value;
-            items.append(row);
-          }
+          if (!values.length) continue;
+          const title = document.createElement("h3");
+          title.textContent = label + " (" + values.length + ")";
+          const explanation = document.createElement("p");
+          explanation.textContent = note;
+          const list = document.createElement("ul");
+          list.append(
+            ...values.map((value) => {
+              const row = document.createElement("li");
+              row.textContent = value;
+              return row;
+            }),
+          );
+          items.append(title, explanation, list);
         }
       } else {
         summary.textContent = "Primeira análise registrada para este perfil.";
@@ -1426,6 +1673,154 @@
       items.hidden = items.children.length === 0;
       comparison.hidden = false;
     }
+
+    const formatDate = (value) =>
+      new Date(value).toLocaleString("pt-BR", {
+        dateStyle: "short",
+        timeStyle: "medium",
+      });
+
+    function clearResult() {
+      coverage.hidden =
+        architecture.hidden =
+        warnings.hidden =
+        report.hidden =
+          true;
+      diagnosis.hidden = comparison.hidden = downloadReview.hidden = true;
+      report.open = false;
+      warnings.replaceChildren();
+      findings.replaceChildren();
+    }
+
+    // Ao trocar de projeto, o resultado aberto e respostas pendentes deixam de valer.
+    function resetResult() {
+      openRequest += 1;
+      openedId = null;
+      clearResult();
+      status.textContent = "Aguardando solicitação";
+      detail.textContent = "O resumo e os avisos aparecem aqui.";
+    }
+
+    const history = document.querySelector("#history");
+    const historyList = document.querySelector("#history-list");
+    const historyMessage = document.querySelector("#history-message");
+    let historyRequest = 0;
+    let openRequest = 0;
+    let running = false;
+    let openedId = null;
+
+    async function askHistory(path, projectId, body) {
+      const response = await fetch(path, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Sentinela-Token": config.token,
+          "X-Sentinela-Project": projectId,
+        },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      return data;
+    }
+
+    function markOpened() {
+      for (const button of historyList.querySelectorAll("button")) {
+        button.disabled = running;
+        button.setAttribute(
+          "aria-current",
+          String(button.dataset.id === openedId),
+        );
+      }
+    }
+
+    function historyRow(entry, selected) {
+      const row = document.createElement("li");
+      const button = document.createElement("button");
+      button.className = "secondary";
+      button.type = "button";
+      button.dataset.id = entry.id;
+      const title = document.createElement("strong");
+      title.textContent = formatDate(entry.created_at);
+      const counts = document.createElement("small");
+      counts.textContent =
+        Object.keys(severities)
+          .filter((key) => entry.severities[key])
+          .map((key) => entry.severities[key] + " " + severities[key].toLowerCase())
+          .join(" · ") || "Nenhuma prioridade";
+      const changes = document.createElement("small");
+      changes.textContent = entry.changes
+        ? entry.changes.new +
+          " nova(s) · " +
+          entry.changes.resolved +
+          " resolvida(s) · " +
+          entry.changes.unverified +
+          " não verificável(is)"
+        : "Primeira análise deste perfil";
+      const revision = document.createElement("small");
+      revision.textContent = entry.revision || "Arquivos locais";
+      button.append(title, counts, changes, revision);
+      button.addEventListener("click", () => openSaved(entry, selected));
+      row.append(button);
+      return row;
+    }
+
+    async function loadHistory() {
+      const requestedId = ++historyRequest;
+      const selected = projects.get(project.value);
+      history.hidden = !config || !selected;
+      historyList.replaceChildren();
+      if (history.hidden) return;
+      historyMessage.textContent = "Carregando…";
+      try {
+        const { reviews } = await askHistory("/history", selected.id, {});
+        if (requestedId !== historyRequest) return;
+        historyMessage.textContent = reviews.length
+          ? "Escolha uma análise para rever o resultado completo."
+          : "Nenhuma análise guardada para este projeto.";
+        historyList.replaceChildren(
+          ...reviews.map((entry) => historyRow(entry, selected)),
+        );
+        markOpened();
+      } catch (error) {
+        if (requestedId !== historyRequest) return;
+        historyMessage.textContent =
+          error instanceof Error
+            ? error.message
+            : "Não foi possível ler o histórico.";
+      }
+    }
+
+    async function openSaved(entry, selected) {
+      if (running) return;
+      const requestedId = ++openRequest;
+      status.textContent = "Abrindo análise guardada";
+      detail.textContent = selected.name;
+      clearResult();
+      try {
+        await Promise.all(pendingTriage);
+        if (requestedId !== openRequest) return;
+        const data = await askHistory("/history/result", selected.id, {
+          id: entry.id,
+        });
+        if (requestedId !== openRequest) return;
+        renderResult(data, selected.name);
+        status.textContent = "Análise de " + formatDate(data.created_at);
+        openedId = data.id;
+        markOpened();
+        document
+          .querySelector("#result")
+          .scrollIntoView({ block: "nearest" });
+      } catch (error) {
+        if (requestedId !== openRequest) return;
+        status.textContent = "Falhou";
+        detail.textContent =
+          error instanceof Error
+            ? error.message
+            : "Não foi possível abrir a análise.";
+      }
+    }
+    loadHistory();
 
     function renderResult(data, name) {
       status.textContent = "Concluída";
@@ -1457,17 +1852,7 @@
         warnings.append(item);
       }
       warnings.hidden = data.warnings.length === 0;
-      for (const finding of data.findings) {
-        const item = document.createElement("li");
-        item.textContent = finding.title;
-        const location = document.createElement("small");
-        const file = finding.file + (finding.line ? ":" + finding.line : "");
-        location.textContent = [severities[finding.severity], file]
-          .filter(Boolean)
-          .join(" · ");
-        item.append(location);
-        findings.append(item);
-      }
+      renderFindings(data.findings);
       report.hidden = count === 0;
       markdownReport = data.markdown || "";
       downloadReview.hidden = !markdownReport;
@@ -1504,12 +1889,11 @@
         status.textContent = "Em análise";
         const name = selected.name;
         detail.textContent = name;
-        coverage.hidden =
-          architecture.hidden =
-          warnings.hidden =
-          report.hidden =
-            true;
-        diagnosis.hidden = comparison.hidden = downloadReview.hidden = true;
+        openRequest += 1;
+        running = true;
+        openedId = null;
+        markOpened();
+        clearResult();
         const options = {
           commit: selected.branch ? commitInput.value.trim() || null : null,
           audit_dependencies: networkAudit.checked,
@@ -1523,11 +1907,9 @@
             ...document.querySelectorAll("[name=review-tool]:checked"),
           ].map((input) => input.value),
         };
-        report.open = false;
-        warnings.replaceChildren();
-        findings.replaceChildren();
         try {
           if (config) {
+            await Promise.all(pendingTriage);
             const response = await fetch("/review", {
               method: "POST",
               headers: {
@@ -1540,6 +1922,7 @@
             const data = await response.json();
             if (!response.ok) throw new Error(data.error);
             renderResult(data, name);
+            openedId = data.id;
           } else {
             await new Promise((resolve) => setTimeout(resolve, 450));
             renderResult(
@@ -1569,7 +1952,9 @@
               : "Não foi possível concluir a análise.";
         } finally {
           addButton.disabled = project.disabled = false;
+          running = false;
           updateScope();
+          loadHistory();
         }
       });
   </script>

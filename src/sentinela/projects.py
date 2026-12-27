@@ -58,9 +58,15 @@ class Project(ProjectScope):
     id: str
 
 
+def review_origin(path: str, branch: str | None) -> str:
+    """Identifica o alvo da análise, inclusive o de pastas abertas só na sessão."""
+    return json.dumps([path, branch])
+
+
 class ProjectRegistry:
-    def __init__(self, database: Path) -> None:
+    def __init__(self, database: Path, history_limit: int = 30) -> None:
         self.database = database
+        self.history_limit = history_limit
         database.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         os.close(os.open(database, os.O_CREAT | os.O_WRONLY, 0o600))
         with closing(sqlite3.connect(database)) as connection, connection:
@@ -82,6 +88,48 @@ class ProjectRegistry:
             connection.execute("""CREATE TABLE IF NOT EXISTS priority_triage (
                 scope TEXT NOT NULL, priority_key TEXT NOT NULL,
                 PRIMARY KEY (scope, priority_key))""")
+            connection.execute("""CREATE TABLE IF NOT EXISTS reviews (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE,
+                origin TEXT NOT NULL, scope TEXT NOT NULL,
+                summary TEXT NOT NULL, result TEXT NOT NULL)""")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS reviews_origin ON reviews (origin, sequence)"
+            )
+
+    def save_result(
+        self, origin: str, scope: str, summary: dict[str, object], result: dict[str, object]
+    ) -> None:
+        """Guarda a análise e descarta as mais antigas do mesmo alvo acima do limite."""
+        with closing(sqlite3.connect(self.database)) as connection, connection:
+            connection.execute(
+                "INSERT INTO reviews (id, origin, scope, summary, result) VALUES (?, ?, ?, ?, ?)",
+                (summary["id"], origin, scope, json.dumps(summary), json.dumps(result)),
+            )
+            connection.execute(
+                """DELETE FROM reviews WHERE origin = ? AND sequence NOT IN (
+                    SELECT sequence FROM reviews WHERE origin = ?
+                    ORDER BY sequence DESC LIMIT ?)""",
+                (origin, origin, self.history_limit),
+            )
+
+    def results(self, origin: str) -> list[dict[str, object]]:
+        """Resumos das análises guardadas, da mais recente para a mais antiga."""
+        with closing(sqlite3.connect(self.database)) as connection:
+            rows = connection.execute(
+                "SELECT summary FROM reviews WHERE origin = ? ORDER BY sequence DESC", (origin,)
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def result(self, origin: str, review_id: str) -> dict[str, object] | None:
+        with closing(sqlite3.connect(self.database)) as connection:
+            row = connection.execute(
+                "SELECT scope, result FROM reviews WHERE origin = ? AND id = ?",
+                (origin, review_id),
+            ).fetchone()
+        if row is None:
+            return None
+        # A classificação manual pode ter mudado depois da análise.
+        return {**json.loads(row[1]), "false_positives": sorted(self.triaged(row[0]))}
 
     def triaged(self, scope: str) -> set[str]:
         with closing(sqlite3.connect(self.database)) as connection:
@@ -97,7 +145,11 @@ class ProjectRegistry:
             row = connection.execute(
                 "SELECT snapshot FROM review_history WHERE scope = ?", (scope,)
             ).fetchone()
-            if row is None or key not in ReviewSnapshot.model_validate_json(row[0]).priorities:
+            known = row is not None and (
+                key in ReviewSnapshot.model_validate_json(row[0]).priorities
+                or self._in_saved_result(connection, scope, key)
+            )
+            if not known:
                 raise ValueError("Achado não encontrado no histórico deste perfil.")
             if marked:
                 connection.execute(
@@ -107,6 +159,14 @@ class ProjectRegistry:
                 connection.execute(
                     "DELETE FROM priority_triage WHERE scope = ? AND priority_key = ?", (scope, key)
                 )
+
+    @staticmethod
+    def _in_saved_result(connection: sqlite3.Connection, scope: str, key: str) -> bool:
+        """O achado pode ter saído do último registro e ainda estar em uma análise antiga."""
+        rows = connection.execute("SELECT result FROM reviews WHERE scope = ?", (scope,))
+        return any(
+            item["key"] == key for row in rows for item in json.loads(row[0]).get("priorities", ())
+        )
 
     def record_review(self, report: Report, current: ReviewSnapshot) -> ReviewChanges | None:
         with closing(sqlite3.connect(self.database)) as connection, connection:

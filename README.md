@@ -256,6 +256,15 @@ externas instaladas. Testes, tipos, lint e cobertura são opcionais e disponíve
 pastas locais confiáveis.
 O Sentinela compara automaticamente com o último registro do mesmo projeto e perfil no SQLite
 local. Na tela de resultados, **Baixar diagnóstico** salva o plano e a cobertura em Markdown.
+A comparação separa as prioridades **resolvidas** (a verificação rodou de novo e não as encontrou)
+das **não verificáveis** (a verificação não concluiu ou o achado foi descartado do relatório).
+
+**Análises anteriores** lista as execuções do projeto selecionado e reabre o resultado completo de
+cada uma. Ficam guardadas as 30 mais recentes por origem (pasta, ou URL e branch); mude o limite com
+`SENTINELA_HISTORY_LIMIT` (1 a 1000). O resultado é gravado no mesmo SQLite, com as evidências
+mascaradas, e não sai da máquina. O plano de ação e a lista de achados têm filtros por severidade e
+texto; o plano também filtra por área e situação.
+
 Use `Ctrl+C` no terminal para encerrar.
 Para adicionar uma pasta só à sessão atual, passe o caminho ao iniciar, por exemplo
 `python -m sentinela.local_ui . --exclude fixtures`.

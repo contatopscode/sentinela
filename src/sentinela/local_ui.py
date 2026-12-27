@@ -7,8 +7,10 @@ import json
 import os
 import secrets
 import sqlite3
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import asdict
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
@@ -21,8 +23,10 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sentinela.architecture_review import review_architecture
 from sentinela.classify.fake import FakeClassifier
 from sentinela.collector import collect_context
+from sentinela.masking import mask_finding, mask_text
+from sentinela.models import Report
 from sentinela.orchestrator import review
-from sentinela.projects import Project, ProjectInput, ProjectRegistry
+from sentinela.projects import Project, ProjectInput, ProjectRegistry, review_origin
 from sentinela.remote_git import (
     RemoteGitError,
     checkout_branch,
@@ -56,6 +60,10 @@ class TriageRequest(BaseModel):
     marked: bool
 
 
+class SavedReviewRequest(BaseModel):
+    id: str = Field(pattern=r"^[0-9a-f]{8}$")
+
+
 class ReviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -66,6 +74,28 @@ class ReviewRequest(BaseModel):
         default_factory=list, max_length=3
     )
     tools: list[Literal["ruff", "semgrep", "trivy"]] = Field(default_factory=list, max_length=3)
+
+
+def _history_limit() -> int:
+    raw = os.environ.get("SENTINELA_HISTORY_LIMIT") or "30"
+    if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 1000:
+        raise ValueError("SENTINELA_HISTORY_LIMIT deve ser um inteiro entre 1 e 1000")
+    return int(raw)
+
+
+def _summary(report: Report, review_id: str, created_at: str, findings: int) -> dict[str, object]:
+    """Linha da lista de análises: contagens, sem o conteúdo dos achados."""
+    changes = report.changes
+    return {
+        "id": review_id,
+        "created_at": created_at,
+        "revision": report.revision,
+        "findings": findings,
+        "severities": Counter(item.severity.value for item in report.priorities),
+        "changes": changes.model_dump(include={"new", "persistent", "resolved", "unverified"})
+        if changes
+        else None,
+    }
 
 
 def main() -> None:
@@ -86,7 +116,7 @@ def main() -> None:
         os.environ.get("SENTINELA_PROJECTS_DB") or config_home / "sentinela" / "projects.sqlite3"
     ).expanduser()
     try:
-        registry = ProjectRegistry(database)
+        registry = ProjectRegistry(database, _history_limit())
         temporary = [
             Project(
                 id=f"session-{index}",
@@ -153,6 +183,8 @@ def main() -> None:
                 self._list_branches()
             elif self.path == "/review":
                 self._review_project()
+            elif self.path in {"/history", "/history/result"}:
+                self._show_history()
             elif self.path == "/triage":
                 try:
                     data = TriageRequest.model_validate_json(self._body())
@@ -211,15 +243,44 @@ def main() -> None:
                 return
             self._json(200, {"project": saved.model_dump()})
 
-        def _review_project(self) -> None:
+        def _selected_project(self) -> Project | None:
+            """Projeto do cabeçalho; sem ele, a resposta de erro já foi enviada."""
             project_id = self.headers.get("X-Sentinela-Project")
             try:
                 project = next((item for item in list_projects() if item.id == project_id), None)
             except sqlite3.Error:
                 self._json(500, {"error": "Cadastro local indisponível."})
-                return
+                return None
             if project is None:
                 self._json(400, {"error": "Selecione um projeto cadastrado."})
+            return project
+
+        def _show_history(self) -> None:
+            project = self._selected_project()
+            if project is None:
+                return
+            origin = review_origin(project.path, project.branch)
+            try:
+                body = self._body()
+                if self.path == "/history":
+                    self._json(200, {"reviews": registry.results(origin)})
+                    return
+                request = SavedReviewRequest.model_validate_json(body)
+                result = registry.result(origin, request.id)
+            except sqlite3.Error:
+                self._json(500, {"error": "Histórico local indisponível."})
+                return
+            except ValueError:
+                self._json(400, {"error": "Análise inválida."})
+                return
+            if result is None:
+                self._json(404, {"error": "Essa análise não está mais no histórico."})
+                return
+            self._json(200, result)
+
+        def _review_project(self) -> None:
+            project = self._selected_project()
+            if project is None:
                 return
 
             try:
@@ -246,6 +307,16 @@ def main() -> None:
                 self._json(409, {"error": "Já existe uma análise em andamento. Tente novamente."})
                 return
             try:
+                # O registro no histórico fica sob o bloqueio para manter a ordem das análises.
+                status, payload = self._run_review(project, options)
+            finally:
+                busy.release()
+            self._json(status, payload)
+
+        def _run_review(
+            self, project: Project, options: ReviewRequest
+        ) -> tuple[int, dict[str, object]]:
+            try:
                 source = (
                     checkout_branch(project.path, project.branch, commit=options.commit)
                     if project.branch is not None
@@ -270,7 +341,7 @@ def main() -> None:
                         architecture=architecture,
                         revision=commit or working_tree_revision(path),
                     )
-                    scope = scope_key(context, json.dumps([project.path, project.branch]), "fake")
+                    scope = scope_key(context, review_origin(project.path, project.branch), "fake")
                     current = snapshot(report, scope)
                     try:
                         changes = registry.record_review(report, current)
@@ -290,49 +361,61 @@ def main() -> None:
                     decision = decisions.get(finding.id)
                     if decision is not None and decision.false_positive:
                         continue
+                    safe = mask_finding(finding)
                     findings.append(
                         {
-                            "title": finding.title,
-                            "file": finding.file,
+                            "title": safe.title,
+                            "file": safe.file,
                             "line": finding.line,
                             "severity": (decision.severity if decision else finding.raw_severity),
                         }
                     )
             except RemoteGitError as exc:
-                self._json(502, {"error": str(exc)})
-                return
+                return 502, {"error": str(exc)}
             except (OSError, RuntimeError, ValueError):
-                self._json(
-                    500, {"error": "A análise falhou. Confira se o projeto está disponível."}
-                )
-                return
-            finally:
-                busy.release()
+                return 500, {"error": "A análise falhou. Confira se o projeto está disponível."}
 
-            self._json(
-                200,
-                {
-                    "id": secrets.token_hex(4),
-                    "warnings": report.warnings,
-                    "checks": [
-                        {**item.model_dump(mode="json"), "label": item.status.label}
-                        for item in report.checks
-                    ],
-                    "coverage": [entry.model_dump(mode="json") for entry in report.coverage],
-                    "suppressed": len(report.findings) - len(findings),
-                    "revision": report.revision,
-                    "profile": report.profile.model_dump(mode="json") if report.profile else None,
-                    "priorities": [item.model_dump(mode="json") for item in report.priorities],
-                    "scope": scope,
-                    "false_positives": sorted(registry.triaged(scope)),
-                    "changes": report.changes.model_dump(mode="json") if report.changes else None,
-                    "markdown": markdown.render(report, include_findings=False),
-                    "commit": commit,
-                    "architecture": asdict(architecture),
-                    "findings": findings,
-                    "duration": report.metadata.duration_seconds,
-                },
-            )
+            review_id = secrets.token_hex(4)
+            created_at = datetime.now(UTC).isoformat(timespec="seconds")
+            try:
+                false_positives = sorted(registry.triaged(scope))
+            except sqlite3.Error:
+                false_positives = []
+            result: dict[str, object] = {
+                "id": review_id,
+                "created_at": created_at,
+                "warnings": [mask_text(item) for item in report.warnings],
+                "checks": [
+                    {**item.model_dump(mode="json"), "label": item.status.label}
+                    for item in report.checks
+                ],
+                "coverage": [entry.model_dump(mode="json") for entry in report.coverage],
+                "suppressed": len(report.findings) - len(findings),
+                "revision": report.revision,
+                "profile": report.profile.model_dump(mode="json") if report.profile else None,
+                "priorities": [item.model_dump(mode="json") for item in report.priorities],
+                "scope": scope,
+                "false_positives": false_positives,
+                "changes": report.changes.model_dump(mode="json") if report.changes else None,
+                "markdown": markdown.render(report, include_findings=False),
+                "commit": commit,
+                "architecture": asdict(architecture),
+                "findings": findings,
+                "duration": report.metadata.duration_seconds,
+            }
+            try:
+                registry.save_result(
+                    review_origin(project.path, project.branch),
+                    scope,
+                    _summary(report, review_id, created_at, len(findings)),
+                    result,
+                )
+            except sqlite3.Error:
+                result["warnings"] = [
+                    *(mask_text(item) for item in report.warnings),
+                    "Esta análise não pôde ser guardada no histórico local.",
+                ]
+            return 200, result
 
     with _LocalServer((_HOST, args.port), Handler) as server:
         authority = f"{_HOST}:{server.server_port}"
