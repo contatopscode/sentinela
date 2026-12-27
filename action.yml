@@ -5,6 +5,12 @@ inputs:
     description: Explicitly run tests from the reviewed repository.
     required: false
     default: "false"
+  checks:
+    description: >-
+      Comma-separated JS/TS checks to run with the project's own tools: typecheck, lint, coverage.
+      They execute code from the reviewed repository and need its dependencies installed.
+    required: false
+    default: ""
   audit-dependencies:
     description: Explicitly allow the dependency auditors (pip-audit and npm audit) to access the network.
     required: false
@@ -45,6 +51,7 @@ runs:
       env:
         SENTINELA_RUN_TESTS: ${{ inputs.run-tests }}
         SENTINELA_AUDIT_DEPENDENCIES: ${{ inputs.audit-dependencies }}
+        SENTINELA_CHECKS: ${{ inputs.checks }}
         SENTINELA_EXCLUDE: ${{ inputs.exclude }}
       run: |
         sarif_file="$RUNNER_TEMP/sentinela.sarif"

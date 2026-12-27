@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml/badge.svg)](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml) [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript faz a varredura de segredos, aplica regras estruturais sem executar o código (eval, comandos de shell e SQL montados por interpolação, TLS desativado, CORS irrestrito, HTML sem sanitização, catch vazio, `await` em laço e complexidade acima de 15) e, em rotas Fastify, segue a entrada da requisição entre arquivos até SQL, comandos, `eval` e HTML e procura controles de acesso. Com autorização explícita, roda o script `test` do `package.json` e audita as dependências. Escopo, limites e exemplos estão em [docs/regras-js-ts.md](docs/regras-js-ts.md). Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
+O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript faz a varredura de segredos, aplica regras estruturais sem executar o código (eval, comandos de shell e SQL montados por interpolação, TLS desativado, CORS irrestrito, HTML sem sanitização, catch vazio, `await` em laço e complexidade acima de 15) e, em rotas Fastify, segue a entrada da requisição entre arquivos até SQL, comandos, `eval` e HTML e procura controles de acesso. Com autorização explícita, roda o script `test` do `package.json`, a verificação de tipos, o lint e a cobertura do projeto, e audita as dependências. Escopo, limites e exemplos estão em [docs/regras-js-ts.md](docs/regras-js-ts.md). Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
 
 ## Instalação
 
@@ -36,6 +36,9 @@ sentinela review /caminho/do/projeto
 # Autoriza explicitamente executar testes do projeto analisado
 sentinela review /caminho/do/projeto --run-tests
 
+# Autoriza explicitamente tipos (tsc), lint (ESLint) e cobertura (Vitest ou Jest) do projeto JS/TS
+sentinela review /caminho/do/projeto --check typecheck --check lint --check coverage
+
 # Autoriza explicitamente consultar a rede para auditar dependências
 sentinela review /caminho/do/projeto --network-audit
 
@@ -54,6 +57,12 @@ docker run --rm --user "$(id -u):$(id -g)" -v "$PWD:/workspace:ro" sentinela
 Executar os testes significa executar código do repositório analisado. Use isolamento, como um container, ao revisar código não confiável. O Sentinela não altera esse repositório. Com `--run-tests` o Sentinela roda `pytest` em projeto Python e `npm test` em cada `package.json` com `scripts.test`. O `npm test` executa o comando que o projeto declarou (inclusive `pretest` e `posttest`), com o `.npmrc` do pacote valendo, e `--exclude` não filtra o que esse comando lê por dentro. A auditoria de dependências é opcional, acessa a rede e só roda com `--network-audit`. Código de teste pode realizar operações próprias; rode-o em ambiente isolado.
 
 Ferramentas externas recebem um ambiente mínimo (`PATH`, `HOME`, locale e diretórios temporários): chaves como `OPENAI_API_KEY` ou `GITHUB_TOKEN` não são repassadas por variável de ambiente ao código analisado. Se os testes do alvo precisarem de alguma variável, autorize-a por nome em `SENTINELA_PASSTHROUGH_ENV` (lista separada por vírgulas). Proxy e certificados são repassados por padrão só à auditoria (`pip-audit` e `npm audit`); o `npm test` só os recebe se a variável for listada em `SENTINELA_PASSTHROUGH_ENV`. Os auditores não recebem `PYTHONPATH` nem `PYTHONHOME`, nem por `SENTINELA_PASSTHROUGH_ENV`.
+
+### Tipos, lint e cobertura em JavaScript e TypeScript
+
+`--check typecheck|lint|coverage` (repetível) ou `SENTINELA_CHECKS` (lista separada por vírgulas) executa o `tsc`, o ESLint e o Vitest ou Jest já instalados em `node_modules`; nada é baixado. Esses comandos carregam configurações, plugins e testes do projeto, portanto executam código dele: valem os mesmos cuidados do `--run-tests`. Eles não recebem proxy nem chaves, e a saída deles não entra no relatório, só arquivo, linha, código da regra e contagens.
+
+A seção "Comandos da revisão" do Markdown, o campo `checks` do JSON e do SARIF e a interface local mostram cada comando detectado, inclusive o `npm test`, como concluído sem erros, com erros, com tempo esgotado, sem resultado, indisponível ou não habilitado. Ferramenta ausente, falha ao executar e timeout também viram aviso.
 
 ### Auditoria de dependências
 
@@ -103,7 +112,7 @@ EOF
 chmod +x .git/hooks/pre-push
 ```
 
-O hook roda na raiz do repositório e analisa os arquivos como estão no disco, não os commits enviados. Não inclua `--run-tests` nem `--network-audit`: executar testes e acessar a rede não devem acontecer num gatilho automático. O que fica em `.git/` não é versionado; para versionar o baseline, use outro caminho. Em worktrees e submódulos `.git` é um arquivo, então também é preciso outro caminho.
+O hook roda na raiz do repositório e analisa os arquivos como estão no disco, não os commits enviados. Não inclua `--run-tests`, `--check` nem `--network-audit`: executar testes e acessar a rede não devem acontecer num gatilho automático. O que fica em `.git/` não é versionado; para versionar o baseline, use outro caminho. Em worktrees e submódulos `.git` é um arquivo, então também é preciso outro caminho.
 
 ### GitHub Action
 
@@ -123,7 +132,7 @@ steps:
 
 Com `persist-credentials: false`, o token do checkout não fica gravado em `.git/config`, onde os testes do alvo poderiam lê-lo.
 
-Por padrão, a Action não executa os testes do alvo nem consulta a rede para advisories. Ative essas opções deliberadamente ao usar os inputs `run-tests` e `audit-dependencies`. Não use `pull_request_target` para executar código de pull requests não confiáveis.
+Por padrão, a Action não executa os testes do alvo nem consulta a rede para advisories. Ative essas opções deliberadamente ao usar os inputs `run-tests`, `checks` (por exemplo, `typecheck,lint`) e `audit-dependencies`. As dependências do projeto precisam estar instaladas antes. Não use `pull_request_target` para executar código de pull requests não confiáveis.
 
 #### Code scanning (SARIF)
 
@@ -152,7 +161,7 @@ Na CLI, `--sarif-output ARQUIVO` grava o SARIF junto com o relatório principal,
   - `pytest`, quando há arquivo `test_*.py` ou `*_test.py`, ou configuração na raiz (`pytest.ini`; `[tool.pytest.ini_options]` no `pyproject.toml`; `[pytest]` ou `[tool:pytest]` no `setup.cfg` ou `tox.ini`);
   - `npm test`, para cada `package.json` com `scripts.test` preenchido. Pacote abaixo de outro que já declara o script não roda de novo, e `package.json` ilegível, inválido, acima de `SENTINELA_MAX_FILE_BYTES` ou sem o script é ignorado sem aviso. As dependências precisam estar instaladas antes (o Sentinela não roda `npm install`).
 
-  Cada suíte que falha é repetida uma vez para identificar falha instável, e o timeout vale por suíte. Arquivos alterados sem linhas cobertas e duração por teste existem só na suíte pytest (cobertura requer `pytest-cov`); as durações vêm do relatório JUnit gerado pelo pytest (o achado aponta para o arquivo coletado, com identificador opaco, e durações acima do tempo limite são descartadas), não do texto de saída. Sem suíte detectada, ou quando o pytest não coleta nenhum teste, o relatório traz um aviso. A saída dos testes não entra no relatório.
+  Cada suíte que falha é repetida uma vez para identificar falha instável, e o timeout vale por suíte. Duração por teste existe só na suíte pytest. Arquivos alterados sem linhas cobertas vêm do pytest (requer `pytest-cov`) ou, em JS/TS, de `--check coverage`; as durações vêm do relatório JUnit gerado pelo pytest (o achado aponta para o arquivo coletado, com identificador opaco, e durações acima do tempo limite são descartadas), não do texto de saída. Sem suíte detectada, ou quando o pytest não coleta nenhum teste, o relatório traz um aviso. A saída dos testes não entra no relatório.
 
 - **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`), incluindo formas sem aspas de `.env`, YAML e INI (`CHAVE=valor`, `chave: valor`) e de SQL (`PASSWORD 'valor'`). A evidência desses achados é só o marcador, sem o conteúdo da linha; referências e placeholders são ignorados (prefixo como `dev-` ou `test-` só conta quando o valor é uma frase de três ou mais palavras minúsculas, sem número) e, em código-fonte, valor sem aspas só conta se tiver número. Usa Bandit se instalado. `pip-audit` e `npm audit` consultam advisories apenas quando explicitamente autorizados.
 - **Performance:** detecta laços aninhados como heurística, usa Radon para complexidade e mede duração de testes durante a execução QA autorizada.
@@ -243,7 +252,8 @@ analisada e descarta a cópia temporária ao terminar.
 A origem **Pasta local** analisa os arquivos atuais, incluindo alterações locais, sem rede.
 As duas origens usam o classificador `fake`. Em **Opções da análise**, você pode informar um
 SHA completo para uma origem remota, autorizar auditoria de dependências e selecionar ferramentas
-externas instaladas. Testes são opcionais e disponíveis somente para pastas locais confiáveis.
+externas instaladas. Testes, tipos, lint e cobertura são opcionais e disponíveis somente para
+pastas locais confiáveis.
 O Sentinela compara automaticamente com o último registro do mesmo projeto e perfil no SQLite
 local. Na tela de resultados, **Baixar diagnóstico** salva o plano e a cobertura em Markdown.
 Use `Ctrl+C` no terminal para encerrar.

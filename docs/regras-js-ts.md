@@ -1,6 +1,6 @@
 # Regras para JavaScript e TypeScript
 
-Escopo, limites e exemplos do que o Sentinela verifica em projetos JS/TS. Tudo nesta página é análise estática.
+Escopo, limites e exemplos do que o Sentinela verifica em projetos JS/TS. Tudo nesta página é análise estática, exceto a seção [Tipos, lint e cobertura](#tipos-lint-e-cobertura), que executa ferramentas do projeto e exige autorização.
 
 Um alerta pede confirmação no contexto. A ausência de alertas não prova que o código é seguro.
 
@@ -80,3 +80,24 @@ Olham um trecho por vez, em qualquer arquivo JS/TS, sem seguir a origem do valor
 | `empty-catch`, `await-in-loop`, `high-cyclomatic-complexity` | catch vazio, `await` em laço, complexidade acima de 15 | conforme a regra |
 
 Uma mesma linha pode ter um alerta estrutural e um de fluxo: o primeiro descreve o trecho; o segundo, que a entrada chega até ele.
+
+## Tipos, lint e cobertura
+
+Ligados por `--check` (repetível), `SENTINELA_CHECKS` ou pelas opções da interface. **Executam código do projeto** (configurações, plugins e testes): use só em projeto confiável ou isolado.
+
+| Verificação | Comando | Detectada por | Achados |
+|---|---|---|---|
+| `typecheck` | `tsc --noEmit` | `tsconfig.json` ao lado de um `package.json` | `type-error`, um por arquivo |
+| `lint` | `eslint .` | `eslint.config.*`, `.eslintrc*` ou `eslintConfig` no `package.json` | `lint-error`, um por arquivo, só para erros |
+| `coverage` | `vitest run --coverage` ou `jest --coverage` | configuração ou dependência declarada | `coverage-failure` e `uncovered-file` |
+
+Situações no relatório e na interface: concluída sem erros, encontrou erros, tempo esgotado, sem resultado, indisponível e não habilitada. Comando detectado e não autorizado aparece como "Não habilitada".
+
+**Limites:**
+
+- usa só o que está em `node_modules`; nada é instalado nem baixado. Vitest precisa de `@vitest/coverage-v8` ou `@vitest/coverage-istanbul`;
+- o texto das ferramentas não entra no relatório: só arquivo, linha, código da regra e contagens;
+- os resultados do Sentinela vão para uma pasta temporária, mas a ferramenta pode manter o próprio cache em `node_modules`, e testes ou plugins podem gravar o que quiserem;
+- a cobertura mede os arquivos que os testes carregam. Arquivo nunca importado não aparece, salvo se o projeto o incluir na configuração;
+- `uncovered-file` aponta arquivo alterado no Git sem nenhuma linha coberta; não há porcentagem mínima;
+- outras ferramentas (Biome, `node --test`, Mocha) não são reconhecidas.

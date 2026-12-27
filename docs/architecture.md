@@ -3,7 +3,7 @@
 ## Fluxo
 
 1. `collector.py` valida a raiz e lista arquivos Python (`python_files`), JavaScript/TypeScript (`script_files`) e `package.json` (`package_json_files`) sem escrever no repositório analisado. Diretórios excluídos são podados antes da descida, e `script_files` alimenta a varredura de segredos, as regras estruturais e a análise de rotas Fastify. As linguagens detectadas vêm de todos os caminhos não excluídos, inclusive os grandes ou binários, que ficam fora da leitura de texto.
-2. O orquestrador executa o QA primeiro (a performance usa as durações do pytest) e depois segurança e performance em paralelo. O QA permanece inativo sem `--run-tests`; com ele, `analyzers/suites.py` detecta as suítes sem executar nada (`pytest` por arquivo de teste ou configuração na raiz; `npm test` por `scripts.test` em `package.json`) e o `analyzers/qa.py` as roda em sequência, pytest primeiro. A auditoria de dependências (`pip-audit` e `npm audit` sobre os manifestos listados pelo coletor) permanece inativa sem `--network-audit`.
+2. O orquestrador executa o QA primeiro (a performance usa as durações do pytest) e depois segurança e performance em paralelo. O QA permanece inativo sem `--run-tests`; com ele, `analyzers/suites.py` detecta as suítes sem executar nada (`pytest` por arquivo de teste ou configuração na raiz; `npm test` por `scripts.test` em `package.json`) e o `analyzers/qa.py` as roda em sequência, pytest primeiro. Tipos, lint e cobertura JS/TS (`analyzers/project_checks.py`) rodam só com `--check`, com as ferramentas de `node_modules`; sem autorização, são apenas detectados. A auditoria de dependências (`pip-audit` e `npm audit` sobre os manifestos listados pelo coletor) permanece inativa sem `--network-audit`.
 3. Analisadores determinísticos produzem `Finding`. Ferramentas externas ausentes viram avisos, e cada processo tem timeout.
 4. O limite global de achados é aplicado. O classificador fake preserva severidade e aplica regras simples de falsos positivos.
 5. A integração OpenAI, quando explicitamente selecionada, mascara e limita texto, envia o lote pela SDK oficial e valida o objeto de resposta contra `DecisionBatch`.
@@ -26,6 +26,7 @@ Escopo e limites de cada regra estão em [regras-js-ts.md](regras-js-ts.md).
 - `Finding` é produzido pelos analisadores.
 - `Decision` tem severidade, falso positivo, grupo de duplicidade, confiança e estado de validação.
 - `Report` combina achados, decisões, sugestões, avisos e metadados da execução; as sugestões apontam ferramentas externas pela linguagem detectada.
+- `CheckRun` registra comando, arquivo de origem, situação e um detalhe curto escrito pelo Sentinela, nunca a saída da ferramenta.
 - `Classifier` recebe achados em lote e devolve decisões; explicações em texto livre não fazem parte do contrato.
 
 Saídas de modelo precisam conter uma decisão para cada ID enviado, sem IDs repetidos. Após três respostas inválidas no total, os achados mantêm sua severidade original com confiança zero e estado não classificado.
@@ -45,4 +46,4 @@ Saídas de modelo precisam conter uma decisão para cada ID enviado, sem IDs rep
 
 ## Limites conhecidos
 
-O QA só conhece pytest e `npm test`; a suíte npm não produz cobertura nem duração por teste. Um `scripts.test` de modelo, que só termina em erro, é reportado como falha. No Windows, o timeout do `npm test` pode deixar processos filhos rodando. A varredura local de segredos cobre padrões comuns e heurísticas de entropia, não todos os formatos possíveis. Laços aninhados são uma pista estrutural, não uma medição de desempenho. O limite de custo é estimado com preços fornecidos pelo usuário e pode divergir da cobrança efetiva. A avaliação atual é um conjunto curto e sintético.
+As suítes conhecidas são pytest e `npm test`; a suíte npm não produz duração por teste, e a cobertura JS/TS vem de `--check coverage`. Um `scripts.test` de modelo, que só termina em erro, é reportado como falha. No Windows, o timeout do `npm test` pode deixar processos filhos rodando. A varredura local de segredos cobre padrões comuns e heurísticas de entropia, não todos os formatos possíveis. Laços aninhados são uma pista estrutural, não uma medição de desempenho. O limite de custo é estimado com preços fornecidos pelo usuário e pode divergir da cobrança efetiva. A avaliação atual é um conjunto curto e sintético.
