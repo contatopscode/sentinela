@@ -1,27 +1,31 @@
-"""Mapa estático de rotas Fastify e revisão do contrato de entrada."""
+"""Mapa estático de rotas Fastify: contrato de entrada, controle de acesso e fluxo de dados."""
 
 from __future__ import annotations
 
-import posixpath
 from collections import defaultdict
-from collections.abc import Iterator
-from dataclasses import dataclass, field
-from pathlib import Path
+from dataclasses import dataclass, field, replace
 
-from tree_sitter import Language, Node, Parser
-from tree_sitter_typescript import language_tsx, language_typescript
+from tree_sitter import Node
 
 from sentinela.collector import AnalysisContext
 from sentinela.masking import mask_text
+from sentinela.models import Finding
+from sentinela.request_flow import PARSE_NAMES, Flow, flow_findings, trace_route
+from sentinela.route_access import Access, RouteAccess
+from sentinela.script_project import ScriptProject
+from sentinela.script_syntax import (
+    TEST_PATH,
+    Location,
+    first_parameter,
+    literal,
+    local_import,
+    node_text,
+    properties,
+    walk,
+)
 
 _METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "ALL"}
 _BODY_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-
-
-@dataclass(frozen=True)
-class Location:
-    file: str
-    line: int
 
 
 @dataclass(frozen=True)
@@ -41,6 +45,11 @@ class Route:
     local_hooks: bool
     body_usage: Location | None
     validation_call: Location | None
+    body_destinations: tuple[tuple[Location, str], ...] = ()
+    access: Access = field(default_factory=Access)
+    flows: tuple[Flow, ...] = ()
+    # "followed", "partial" (limite atingido) ou "unresolved" (handler não localizado).
+    flow_status: str = "unresolved"
 
 
 @dataclass(frozen=True)
@@ -60,64 +69,20 @@ class ArchitectureReview:
     modules: tuple[Module, ...]
 
 
+@dataclass(frozen=True)
+class _RouteSource:
+    call: Node
+    options: dict[str, Node]
+    handler: Node | None
+
+
 @dataclass
 class _ModuleScan:
     imports: set[str] = field(default_factory=set)
     routes: list[Route] = field(default_factory=list)
+    sources: list[_RouteSource] = field(default_factory=list)
+    receivers: set[tuple[Node, str]] = field(default_factory=set)
     registrations: list[tuple[str, Registration]] = field(default_factory=list)
-
-
-def walk(node: Node) -> Iterator[Node]:
-    pending = [node]
-    while pending:
-        current = pending.pop()
-        yield current
-        pending.extend(reversed(current.named_children))
-
-
-def node_text(node: Node | None) -> str:
-    return node.text.decode("utf-8", errors="replace") if node and node.text else ""
-
-
-def _literal(node: Node | None) -> str | None:
-    if node is None or node.type != "string":
-        return None
-    # Literais com escape ficam como dinâmicos para não exibir um caminho incorreto.
-    if any(child.type != "string_fragment" for child in node.named_children):
-        return None
-    return node_text(node)[1:-1]
-
-
-def _properties(node: Node | None) -> dict[str, Node]:
-    if node is None or node.type != "object":
-        return {}
-    result: dict[str, Node] = {}
-    for member in node.named_children:
-        if member.type == "shorthand_property_identifier":
-            result[node_text(member)] = member
-        elif member.type == "method_definition":
-            result[node_text(member.child_by_field_name("name"))] = member
-        elif member.type == "pair":
-            key = member.child_by_field_name("key")
-            value = member.child_by_field_name("value")
-            if key and value:
-                name = _literal(key) if key.type == "string" else node_text(key)
-                if name is not None:
-                    result[name] = value
-    return result
-
-
-def _local_import(file: str, specifier: str, paths: set[str]) -> str | None:
-    stem = posixpath.normpath(posixpath.join(posixpath.dirname(file), specifier))
-    base, ext = posixpath.splitext(stem)
-    candidates = [stem]
-    if ext in {".js", ".jsx", ".mjs", ".cjs"}:
-        candidates.extend(f"{base}{suffix}" for suffix in (".ts", ".tsx", ".mts", ".cts"))
-    elif not ext:
-        candidates.extend(
-            stem + suffix for suffix in (".ts", ".tsx", ".js", ".jsx", "/index.ts", "/index.js")
-        )
-    return next((candidate for candidate in candidates if candidate in paths), None)
 
 
 def _read_imports(
@@ -130,13 +95,13 @@ def _read_imports(
     for node in root.named_children:
         if node.type != "import_statement" or node.has_error:
             continue
-        source = _literal(node.child_by_field_name("source")) or ""
+        source = literal(node.child_by_field_name("source")) or ""
         clause = next(
             (child for child in node.named_children if child.type == "import_clause"), None
         )
         if clause is None:
             continue
-        target = _local_import(file, source, paths) if source.startswith(".") else None
+        target = local_import(file, source, paths) if source.startswith(".") else None
         for item in walk(clause):
             if item.type == "import_specifier":
                 name = node_text(item.child_by_field_name("name"))
@@ -155,13 +120,6 @@ def _read_imports(
                 if target:
                     imports[node_text(item)] = target
     return imports, factories, types, plugins
-
-
-def _first_parameter(function: Node) -> Node | None:
-    parameters = function.child_by_field_name("parameters")
-    if parameters and parameters.named_children:
-        return parameters.named_children[0].child_by_field_name("pattern")
-    return function.child_by_field_name("parameter")
 
 
 def _receiver_scopes(
@@ -197,7 +155,7 @@ def _receiver_scopes(
                     for part in walk(annotation)
                 )
             ):
-                param = _first_parameter(value)
+                param = first_parameter(value)
                 if param and param.type == "identifier":
                     receivers.add((value, node_text(param)))
             if name and name.type == "identifier" and value and value.type == "call_expression":
@@ -220,9 +178,6 @@ def _known_receiver(call: Node, receiver: str, scopes: set[tuple[Node, str]]) ->
     return False
 
 
-_PARSE_NAMES = {"parse", "safeParse", "parseAsync", "safeParseAsync"}
-
-
 def _reads_body(node: Node, request: str) -> bool:
     return any(
         item.type == "member_expression"
@@ -239,12 +194,12 @@ def _is_validation(call: Node, request: str) -> bool:
     if function.type == "member_expression":
         owner = node_text(function.child_by_field_name("object"))
         return (
-            node_text(function.child_by_field_name("property")) in _PARSE_NAMES and owner != "JSON"
+            node_text(function.child_by_field_name("property")) in PARSE_NAMES and owner != "JSON"
         )
     # Auxiliar `parse(schema, req.body)`: exige o esquema antes do corpo, para não
     # confundir com `parse(req.body)` de uma biblioteca de decodificação.
     arguments = call.child_by_field_name("arguments")
-    if node_text(function) not in _PARSE_NAMES or arguments is None:
+    if node_text(function) not in PARSE_NAMES or arguments is None:
         return False
     return any(_reads_body(item, request) for item in arguments.named_children[1:])
 
@@ -256,7 +211,7 @@ def _body_signal(handler: Node | None, file: str) -> tuple[Location | None, Loca
         "method_definition",
     }:
         return None, None
-    parameter = _first_parameter(handler)
+    parameter = first_parameter(handler)
     if parameter is None or parameter.type != "identifier":
         return None, None
     body = handler.child_by_field_name("body")
@@ -275,33 +230,35 @@ def _body_signal(handler: Node | None, file: str) -> tuple[Location | None, Loca
     return evidence, validation
 
 
-def _route(call: Node, operation: str, args: list[Node], file: str) -> Route | None:
+def _route(
+    call: Node, operation: str, args: list[Node], file: str
+) -> tuple[Route, _RouteSource] | None:
     if not args:
         return None
     if operation == "route":
-        options = _properties(args[0])
+        options = properties(args[0])
         method = options.get("method")
         values = method.named_children if method and method.type == "array" else [method]
         methods = tuple(
-            value for item in values if (value := (_literal(item) or "").upper()) in _METHODS
+            value for item in values if (value := (literal(item) or "").upper()) in _METHODS
         )
-        url = _literal(options.get("url"))
+        url = literal(options.get("url"))
         handler = options.get("handler")
     elif operation.upper() in _METHODS:
         methods = (operation.upper(),)
-        url = _literal(args[0])
-        options = _properties(args[1]) if len(args) > 1 else {}
+        url = literal(args[0])
+        options = properties(args[1]) if len(args) > 1 else {}
         handler = options.get("handler") or (args[-1] if len(args) > 1 else None)
     else:
         return None
     if not methods:
         return None
     schema_node = options.get("schema")
-    schema = _properties(schema_node)
+    schema = properties(schema_node)
     evidence, validation = (
         _body_signal(handler, file) if set(methods) & _BODY_METHODS else (None, None)
     )
-    return Route(
+    route = Route(
         methods,
         mask_text(url, 240) if url is not None else None,
         Location(file, call.start_point.row + 1),
@@ -315,6 +272,7 @@ def _route(call: Node, operation: str, args: list[Node], file: str) -> Route | N
         evidence,
         validation,
     )
+    return route, _RouteSource(call, options, handler)
 
 
 def _scan(root: Node, raw_file: str, paths: set[str]) -> _ModuleScan:
@@ -357,12 +315,12 @@ def _scan(root: Node, raw_file: str, paths: set[str]) -> _ModuleScan:
         if operation == "register" and args:
             plugin = args[0]
             if plugin.type in {"arrow_function", "function_expression"}:
-                param = _first_parameter(plugin)
+                param = first_parameter(plugin)
                 if param and param.type == "identifier":
                     scopes.add((plugin, node_text(param)))
             if target := imports.get(node_text(plugin)):
-                options = _properties(args[1]) if len(args) > 1 else {}
-                prefix = _literal(options.get("prefix"))
+                options = properties(args[1]) if len(args) > 1 else {}
+                prefix = literal(options.get("prefix"))
                 scan.registrations.append(
                     (
                         target,
@@ -372,93 +330,81 @@ def _scan(root: Node, raw_file: str, paths: set[str]) -> _ModuleScan:
                         ),
                     )
                 )
-        elif route := _route(call, operation, args, file):
-            scan.routes.append(route)
+        elif found := _route(call, operation, args, file):
+            scan.routes.append(found[0])
+            scan.sources.append(found[1])
+    scan.receivers = scopes
     return scan
 
 
-def _tagged_template_types(root: Node) -> Iterator[Node]:
-    """Identifica só o falso `!` ausente antes de templates com argumentos de tipo."""
-    pending = [root]
-    while pending:
-        node = pending.pop()
-        if node.type == "call_expression":
-            function = node.child_by_field_name("function")
-            arguments = node.child_by_field_name("arguments")
-            if (
-                function is not None
-                and function.type == "non_null_expression"
-                and arguments is not None
-                and arguments.type == "template_string"
-                and any(child.type == "!" and child.is_missing for child in function.children)
-            ):
-                for child in function.named_children:
-                    if child.type == "instantiation_expression" and not child.has_error:
-                        types = child.child_by_field_name("type_arguments")
-                        if types is not None:
-                            yield types
-        pending.extend(child for child in node.named_children if child.has_error)
+_SCHEMA_INPUTS = {
+    "body": "body",
+    "querystring": "query",
+    "query": "query",
+    "params": "params",
+    "headers": "headers",
+}
 
 
-def _parse_script(parser: Parser, data: bytes) -> Node:
-    root = parser.parse(data).root_node
-    if not root.has_error:
-        return root
-    types = list(_tagged_template_types(root))
-    if not types:
-        return root
-
-    # Argumentos de tipo do template não participam do mapa estático de rotas.
-    # Substituí-los por espaços preserva bytes, linhas e a fonte em disco.
-    normalized = bytearray(data)
-    for node in types:
-        start, end = node.start_byte, node.end_byte
-        normalized[start:end] = bytes(
-            byte if byte in (10, 13) else 32 for byte in normalized[start:end]
-        )
-    return parser.parse(bytes(normalized)).root_node
+def _declared_inputs(route: Route, options: dict[str, Node]) -> frozenset[str]:
+    """Entradas com schema na rota; schema referenciado conta para todas."""
+    if route.schema_reference:
+        return frozenset(_SCHEMA_INPUTS.values())
+    schema = properties(options.get("schema"))
+    return frozenset(value for name, value in _SCHEMA_INPUTS.items() if name in schema)
 
 
-def script_parsers() -> dict[bool, Parser]:
-    """Parsers de TypeScript (False) e de arquivos com JSX (True)."""
-    return {False: Parser(Language(language_typescript())), True: Parser(Language(language_tsx()))}
-
-
-def parse_file(path: Path, parsers: dict[bool, Parser], limit: int) -> Node | None:
+def _follow(
+    project: ScriptProject, access: RouteAccess, file: str, route: Route, source: _RouteSource
+) -> Route:
+    flow = trace_route(project, file, source.handler, _declared_inputs(route, source.options))
     try:
-        with path.open("rb") as source:
-            data = source.read(limit + 1)
-    except OSError:
-        return None
-    if len(data) > limit:
-        return None
-    return _parse_script(parsers[path.suffix in {".tsx", ".jsx"}], data)
+        control = access.route(file, source.call, source.options, source.handler)
+    except RecursionError:
+        control = Access()
+    body = flow.body if set(route.methods) & _BODY_METHODS else None
+    return replace(
+        route,
+        body_usage=route.body_usage or body,
+        validation_call=route.validation_call or flow.validation,
+        body_destinations=flow.destinations,
+        access=control,
+        flows=flow.flows,
+        flow_status=flow.status,
+    )
 
 
 def review_architecture(context: AnalysisContext) -> ArchitectureReview:
     sources = {path.relative_to(context.root).as_posix(): path for path in context.script_files}
-    paths = set(sources)
-    parsers = script_parsers()
+    project = ScriptProject(sources, context.max_file_bytes)
     scans: dict[str, _ModuleScan] = {}
     skipped: list[str] = []
     partial: list[str] = []
     registrations: dict[str, list[Registration]] = defaultdict(list)
-    for file, path in sorted(sources.items()):
-        root = parse_file(path, parsers, context.max_file_bytes)
+    for file in sorted(sources):
+        root = project.parse(file)
         if root is None:
             skipped.append(mask_text(file))
             continue
         if root.has_error:
             partial.append(mask_text(file))
-        scan = _scan(root, file, paths)
+        scan = _scan(root, file, project.paths)
+        if scan.receivers:
+            project.keep(file, root)
         scans[file] = scan
         for target, registration in scan.registrations:
             registrations[target].append(registration)
+    access = RouteAccess(
+        project, {file: scan.receivers for file, scan in scans.items() if scan.receivers}
+    )
     modules = tuple(
         Module(
             mask_text(file),
             tuple(map(mask_text, sorted(scan.imports))),
-            tuple(scan.routes),
+            tuple(
+                _follow(project, access, file, route, source)
+                for route, source in zip(scan.routes, scan.sources, strict=True)
+            ),
             tuple(registrations[file]),
         )
         for file, scan in scans.items()
@@ -466,4 +412,18 @@ def review_architecture(context: AnalysisContext) -> ArchitectureReview:
     )
     return ArchitectureReview(
         context.languages, len(scans), tuple(skipped), tuple(partial), modules
+    )
+
+
+def route_label(route: Route) -> str:
+    return f"{' / '.join(route.methods)} {route.path or '(rota dinâmica)'}"
+
+
+def route_flow_findings(review: ArchitectureReview) -> list[Finding]:
+    """Achados de fluxo das rotas de produção; rotas montadas em testes ficam fora."""
+    return flow_findings(
+        (route_label(route), route.flows)
+        for module in review.modules
+        for route in module.routes
+        if route.flows and not TEST_PATH.search(route.origin.file)
     )
