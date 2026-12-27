@@ -42,13 +42,13 @@ def _is_test_file(path: Path) -> bool:
 
 def _has_pytest_config(context: AnalysisContext) -> bool:
     limit = context.max_file_bytes
-    if _is_regular_file(context.root / "pytest.ini"):
+    if is_regular_file(context.root / "pytest.ini"):
         return True
-    pyproject = _read_text(context.root / "pyproject.toml", limit)
+    pyproject = read_text(context.root / "pyproject.toml", limit)
     if pyproject is not None and _has_toml_options(pyproject):
         return True
     for name in ("setup.cfg", "tox.ini"):
-        text = _read_text(context.root / name, limit)
+        text = read_text(context.root / name, limit)
         if text is not None and _has_ini_section(text):
             return True
     return False
@@ -102,7 +102,7 @@ def _npm_suites(context: AnalysisContext) -> tuple[Suite, ...]:
 
 
 def _declares_test_script(path: Path, max_bytes: int) -> bool:
-    text = _read_text(path, max_bytes)
+    text = read_text(path, max_bytes)
     if text is None:
         return False
     try:
@@ -114,16 +114,16 @@ def _declares_test_script(path: Path, max_bytes: int) -> bool:
     return isinstance(script, str) and bool(script.strip())
 
 
-def _is_regular_file(path: Path) -> bool:
+def is_regular_file(path: Path) -> bool:
     try:
         return not path.is_symlink() and path.is_file()
     except OSError:
         return False
 
 
-def _read_text(path: Path, max_bytes: int) -> str | None:
+def read_text(path: Path, max_bytes: int) -> str | None:
     """Conteúdo do arquivo, ou None se ausente, ilegível ou acima do limite de leitura."""
-    if not _is_regular_file(path):
+    if not is_regular_file(path):
         return None
     try:
         with path.open("rb") as handle:

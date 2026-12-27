@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from sentinela.adapters.tools import ADAPTERS
-from sentinela.collector import DEFAULT_ANALYZERS, DEFAULT_MAX_FILE_BYTES
+from sentinela.collector import CHECKS, DEFAULT_ANALYZERS, DEFAULT_MAX_FILE_BYTES
 from sentinela.models import Severity
 
 
@@ -20,6 +20,7 @@ class Settings:
     max_cost_usd: Decimal = Decimal("0.50")
     analyzers: tuple[str, ...] = DEFAULT_ANALYZERS
     tools: tuple[str, ...] = ()
+    checks: tuple[str, ...] = ()
     sarif_inputs: tuple[str, ...] = ()
     input_cost_per_1k_usd: Decimal | None = None
     output_cost_per_1k_usd: Decimal | None = None
@@ -71,6 +72,14 @@ def load_settings() -> Settings:
     if unknown_tools:
         raise ValueError(
             "SENTINELA_TOOLS contém ferramentas desconhecidas: " + ", ".join(sorted(unknown_tools))
+        )
+
+    raw_checks = os.getenv("SENTINELA_CHECKS", "")
+    checks = tuple(part.strip().lower() for part in raw_checks.split(",") if part.strip())
+    if unknown_checks := set(checks) - set(CHECKS):
+        raise ValueError(
+            "SENTINELA_CHECKS contém verificações desconhecidas: "
+            + ", ".join(sorted(unknown_checks))
         )
 
     raw_sarif = os.getenv("SENTINELA_SARIF_INPUT", "")
@@ -140,6 +149,7 @@ def load_settings() -> Settings:
         max_evidence_chars=parsed_limits["max_evidence_chars"],
         max_file_bytes=parsed_limits["max_file_bytes"],
         tools=tools,
+        checks=checks,
         sarif_inputs=sarif_inputs,
         max_output_tokens=parsed_limits["max_output_tokens"],
         request_timeout_seconds=parsed_limits["request_timeout_seconds"],

@@ -19,7 +19,7 @@ from sentinela.analyzers.base import CommandRunner
 from sentinela.analyzers.commands import ToolUnavailableError, run_command
 from sentinela.analyzers.suites import Suite, detect_suites
 from sentinela.collector import AnalysisContext
-from sentinela.models import Analyzer, Finding, Severity
+from sentinela.models import Analyzer, CheckRun, CheckStatus, Finding, Severity
 
 _NO_SUITE_WARNING = (
     "Nenhum comando de teste detectado "
@@ -33,7 +33,7 @@ _PYTEST_NO_TESTS = 5
 
 # No Windows o npm é um .cmd, e o cmd.exe interpreta estes caracteres no caminho.
 _WINDOWS = os.name == "nt"
-_CMD_METACHARACTERS = frozenset('&|<>^%!"')
+CMD_METACHARACTERS = frozenset('&|<>^%!"')
 
 # As durações vêm do relatório JUnit gerado pelo pytest, nunca do texto de saída.
 # O XML é lido com limite de tamanho e sem DTD, para não confiar no conteúdo.
@@ -69,6 +69,7 @@ class QAAnalyzer:
         self.runner = runner
         self.suites_detected = 0
         self.suites_completed = 0
+        self.checks: list[CheckRun] = []
         self.warnings: list[str] = [] if warnings is None else warnings
 
     def run(self, context: AnalysisContext) -> list[Finding]:
@@ -78,9 +79,11 @@ class QAAnalyzer:
     def run_with_durations(
         self, context: AnalysisContext
     ) -> tuple[list[Finding], tuple[tuple[str, float], ...]]:
-        if not context.run_tests:
-            return [], ()
         suites = detect_suites(context)
+        if not context.run_tests:
+            for suite in suites:
+                self._record(suite, CheckStatus.DISABLED, "Detectada, mas não autorizada.")
+            return [], ()
         self.suites_detected = len(suites)
         if not suites:
             self.warnings.append(_NO_SUITE_WARNING)
@@ -90,15 +93,19 @@ class QAAnalyzer:
         missing: set[str] = set()
         for suite in suites:
             if suite.tool in missing:
+                self._record(suite, CheckStatus.UNAVAILABLE, "Ferramenta não instalada.")
                 continue
+            before = self.suites_completed
             try:
                 if suite.tool == "pytest":
                     suite_findings, durations = self._run_pytest(suite, context)
                 else:
                     suite_findings = self._run_npm(suite, context)
                 findings.extend(suite_findings)
+                self._record_result(suite, suite_findings, self.suites_completed > before)
             except _RetryInterrupted as interrupted:
                 findings.append(interrupted.finding)
+                self._record_result(suite, [interrupted.finding], False)
                 if isinstance(interrupted.cause, ToolUnavailableError):
                     missing.add(suite.tool)
                     self.warnings.append(f"Ferramenta opcional ausente: {suite.tool}")
@@ -109,11 +116,37 @@ class QAAnalyzer:
                     )
             except ToolUnavailableError:
                 missing.add(suite.tool)
+                self._record(suite, CheckStatus.UNAVAILABLE, "Ferramenta não instalada.")
                 self.warnings.append(f"Ferramenta opcional ausente: {suite.tool}")
             except OSError as exc:
                 # Uma suíte que não inicia não pode apagar o resultado das outras.
+                self._record(suite, CheckStatus.ERROR, f"Não iniciou: {type(exc).__name__}.")
                 self.warnings.append(f"{suite.label} não foi executado: {type(exc).__name__}")
         return findings, durations
+
+    def _record(self, suite: Suite, status: CheckStatus, detail: str) -> None:
+        self.checks.append(
+            CheckRun(
+                kind="tests",
+                command=suite.label,
+                file=suite.file or "",
+                status=status,
+                detail=detail,
+            )
+        )
+
+    def _record_result(self, suite: Suite, findings: list[Finding], completed: bool) -> None:
+        rules = {finding.rule for finding in findings}
+        if "qa-timeout" in rules:
+            self._record(suite, CheckStatus.TIMEOUT, "Passou do limite de tempo.")
+        elif "qa-flaky" in rules:
+            self._record(suite, CheckStatus.FAILED, "Falhou e passou na repetição.")
+        elif "qa-failure" in rules:
+            self._record(suite, CheckStatus.FAILED, "A suíte terminou com falha.")
+        elif completed:
+            self._record(suite, CheckStatus.PASSED, "A suíte terminou com sucesso.")
+        else:
+            self._record(suite, CheckStatus.ERROR, "Terminou sem resultado de teste.")
 
     def _run_pytest(
         self, suite: Suite, context: AnalysisContext
@@ -151,7 +184,7 @@ class QAAnalyzer:
 
     def _run_npm(self, suite: Suite, context: AnalysisContext) -> list[Finding]:
         directory = str(suite.directory)
-        if _WINDOWS and _CMD_METACHARACTERS.intersection(directory):
+        if _WINDOWS and CMD_METACHARACTERS.intersection(directory):
             self.warnings.append(
                 f"{suite.label} não foi executado: o caminho tem caracteres "
                 "que o cmd.exe interpretaria."
@@ -293,8 +326,13 @@ class QAAnalyzer:
 
 
 def _changed_python_files(context: AnalysisContext) -> set[str]:
+    return changed_files(context, (".py",))
+
+
+def changed_files(context: AnalysisContext, suffixes: tuple[str, ...]) -> set[str]:
+    """Arquivos alterados ou novos em relação ao último commit, com essas extensões."""
     commands = [
-        ["git", "diff", "--name-only", "--diff-filter=ACMRT", "HEAD"],
+        ["git", "diff", "--name-only", "--relative", "--diff-filter=ACMRT", "HEAD"],
         ["git", "ls-files", "--others", "--exclude-standard"],
     ]
     paths: set[str] = set()
@@ -312,7 +350,7 @@ def _changed_python_files(context: AnalysisContext) -> set[str]:
         except (OSError, subprocess.TimeoutExpired):
             continue
         if result.returncode == 0:
-            paths.update(line for line in result.stdout.splitlines() if line.endswith(".py"))
+            paths.update(line for line in result.stdout.splitlines() if line.endswith(suffixes))
     return paths
 
 

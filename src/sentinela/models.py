@@ -81,6 +81,38 @@ class CoverageEntry(BaseModel):
     details: tuple[str, ...]
 
 
+class CheckStatus(StrEnum):
+    PASSED = "passed"
+    FAILED = "failed"
+    TIMEOUT = "timeout"
+    ERROR = "error"
+    UNAVAILABLE = "unavailable"
+    DISABLED = "disabled"
+
+    @property
+    def label(self) -> str:
+        return {
+            CheckStatus.PASSED: "Concluída sem erros",
+            CheckStatus.FAILED: "Encontrou erros",
+            CheckStatus.TIMEOUT: "Tempo esgotado",
+            CheckStatus.ERROR: "Sem resultado",
+            CheckStatus.UNAVAILABLE: "Indisponível",
+            CheckStatus.DISABLED: "Não habilitada",
+        }[self]
+
+
+class CheckRun(BaseModel):
+    """Comando detectado na revisão e o que aconteceu com ele."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: str
+    command: str
+    file: str = ""
+    status: CheckStatus
+    detail: str = ""
+
+
 class Evidence(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -131,6 +163,7 @@ class ReviewProfile(BaseModel):
     sources_received: tuple[str, ...]
     run_tests: bool
     network_audit: bool
+    checks_requested: tuple[str, ...] = ()
 
 
 class Report(BaseModel):
@@ -142,6 +175,7 @@ class Report(BaseModel):
     suggestions: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     coverage: tuple[CoverageEntry, ...] = ()
+    checks: tuple[CheckRun, ...] = ()
     priorities: tuple[Priority, ...] = ()
     revision: str | None = None
     changes: ReviewChanges | None = None

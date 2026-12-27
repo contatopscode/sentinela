@@ -120,9 +120,14 @@ def run_command(command: list[str], context: AnalysisContext) -> tuple[int, str,
     argv = [executable, *command[1:]]
     # `npm test` roda código do repositório: não é o auditor, e não recebe proxy
     # nem certificados, que podem conter credenciais.
-    project_script = command[:2] == ["npm", "test"]
+    # Caminho absoluto é ferramenta instalada no próprio projeto, com a mesma confiança.
+    installed = Path(command[0]).is_absolute()
+    project_script = installed or command[:2] == ["npm", "test"]
     tool = "npm-test" if project_script else command[0]
     environment = child_environment(tool, context.passthrough_env)
+    if installed:
+        # Evita modo interativo e gravação de snapshots novos no projeto.
+        environment["CI"] = "true"
     if context.coverage_file is not None:
         environment["COVERAGE_FILE"] = str(context.coverage_file)
     try:
