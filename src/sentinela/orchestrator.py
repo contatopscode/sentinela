@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from time import monotonic
 
+from sentinela import __version__
 from sentinela.adapters.sarif import parse
 from sentinela.adapters.tools import ADAPTERS, run_adapter, tool_suggestions
 from sentinela.analyzers.base import Analyzer
@@ -15,23 +16,50 @@ from sentinela.analyzers.commands import ToolUnavailableError, find_executable, 
 from sentinela.analyzers.performance import PerformanceAnalyzer
 from sentinela.analyzers.qa import QAAnalyzer
 from sentinela.analyzers.security import SecurityAnalyzer
+from sentinela.analyzers.typescript import (
+    SECURITY_SOURCE,
+    STRUCTURE_SOURCE,
+    TypeScriptAnalyzer,
+)
+from sentinela.architecture_review import ArchitectureReview, review_architecture
 from sentinela.classify.base import Classifier
 from sentinela.collector import AnalysisContext
-from sentinela.guardrails import cap_findings
-from sentinela.models import ExecutionMetadata, Finding, Report
+from sentinela.coverage import build_coverage
+from sentinela.diagnosis import build_priorities, suppressed_keys
+from sentinela.guardrails import (
+    AVISO_ARQUIVO_OMITIDO,
+    AVISO_DIRETORIO_OMITIDO,
+    cap_findings,
+)
+from sentinela.masking import mask_text
+from sentinela.models import ExecutionMetadata, Finding, Report, ReviewProfile
 
 
-def review(context: AnalysisContext, classifier: Classifier | None = None) -> Report:
+def review(
+    context: AnalysisContext,
+    classifier: Classifier | None = None,
+    *,
+    architecture: ArchitectureReview | None = None,
+    revision: str | None = None,
+) -> Report:
     started = monotonic()
-    tools_warnings: list[str] = []
+    tools_warnings: list[str] = [
+        f"{AVISO_ARQUIVO_OMITIDO}{entry}" for entry in context.omitted_files
+    ] + [f"{AVISO_DIRETORIO_OMITIDO}{entry}" for entry in context.omitted_directories]
     analyzers: list[Analyzer] = []
-    qa = QAAnalyzer(warnings=tools_warnings)
+    qa_warnings: list[str] = []
+    security_warnings: list[str] = []
+    qa = QAAnalyzer(warnings=qa_warnings)
+    security = SecurityAnalyzer(runner=run_command, warnings=security_warnings)
+    performance = PerformanceAnalyzer(_warning_runner(tools_warnings))
     factories: dict[str, Analyzer] = {
         "qa": qa,
-        "security": SecurityAnalyzer(warnings=tools_warnings),
-        "performance": PerformanceAnalyzer(_warning_runner(tools_warnings)),
+        "security": security,
+        "performance": performance,
     }
     for name in context.enabled_analyzers:
+        if name == "architecture":
+            continue
         analyzer = factories.get(name)
         if analyzer is None:
             raise ValueError(f"Analisador desconhecido: {name}")
@@ -39,8 +67,11 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
         # O QA avisa sobre as próprias ferramentas, só quando há suíte para rodar.
         commands = {"security": ("bandit",), "performance": ("radon",)}
         for executable in commands.get(name, ()):
-            if find_executable(executable) is None:
+            if context.python_files and find_executable(executable) is None:
                 tools_warnings.append(f"Ferramenta opcional ausente: {executable}")
+    typescript = TypeScriptAnalyzer()
+    if context.script_files and set(context.enabled_analyzers) & set(factories):
+        analyzers.append(typescript)
     findings: list[Finding] = []
 
     if "qa" in context.enabled_analyzers and context.run_tests:
@@ -49,8 +80,9 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
             findings.extend(qa_findings)
             context = replace(context, test_durations=durations)
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
-            tools_warnings.append(f"Analisador qa falhou: {type(exc).__name__}")
+            qa_warnings.append(f"Analisador qa falhou: {type(exc).__name__}")
 
+    failed: set[str] = set()
     remaining = [analyzer for analyzer in analyzers if analyzer.name != "qa"]
     with ThreadPoolExecutor(max_workers=max(1, len(remaining))) as pool:
         futures = {pool.submit(analyzer.run, context): analyzer.name for analyzer in remaining}
@@ -59,9 +91,32 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
                 findings.extend(future.result())
             except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
                 # Falha isolada não impede os outros analisadores.
+                failed.add(futures[future])
                 tools_warnings.append(f"Analisador {futures[future]} falhou: {type(exc).__name__}")
 
-    findings.extend(_external_findings(context, tools_warnings))
+    tools_warnings.extend(qa_warnings)
+    tools_warnings.extend(security_warnings)
+    external_findings, external_sources = _external_findings(context, tools_warnings)
+    findings.extend(external_findings)
+    if (
+        architecture is None
+        and context.script_files
+        and "architecture" in context.enabled_analyzers
+    ):
+        try:
+            architecture = review_architecture(context)
+        except (OSError, RuntimeError, ValueError) as exc:
+            tools_warnings.append(f"Analisador architecture falhou: {type(exc).__name__}")
+    coverage = build_coverage(
+        context,
+        security,
+        qa,
+        performance,
+        architecture,
+        typescript,
+        security_warnings,
+        qa_warnings,
+    )
 
     findings, limit_warning = cap_findings(findings, context.max_findings)
     if limit_warning:
@@ -82,16 +137,28 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
     input_tokens = int(getattr(selected_classifier, "input_tokens", 0))
     output_tokens = int(getattr(selected_classifier, "output_tokens", 0))
     model = getattr(selected_classifier, "model", None)
-    summary = f"Revisão concluída: {len(findings)} achado(s) em {len(analyzers)} analisador(es)."
-    external = len(context.enabled_tools) + len(context.sarif_inputs)
-    if external:
-        summary = summary[:-1] + f" e {external} fonte(s) externa(s)."
-    return Report(
+    summary = f"Revisão concluída: {len(findings)} achado(s) nas verificações executadas."
+    if external_sources:
+        summary += f" {len(external_sources)} fonte(s) externa(s) processada(s)."
+    report = Report(
         summary=summary,
         findings=tuple(findings),
         decisions=tuple(decisions),
         suggestions=tool_suggestions(context.languages, context.enabled_tools),
         warnings=tuple(sorted(set(tools_warnings))),
+        coverage=coverage,
+        revision=revision,
+        profile=ReviewProfile(
+            sentinela_version=__version__,
+            classifier=selected_classifier.name,
+            languages=context.languages,
+            analyzers=context.enabled_analyzers,
+            excludes=tuple(map(mask_text, context.excludes)),
+            tools_requested=context.enabled_tools,
+            sources_received=tuple(external_sources),
+            run_tests=context.run_tests,
+            network_audit=context.allow_network_audit,
+        ),
         metadata=ExecutionMetadata(
             duration_seconds=monotonic() - started,
             models_used=(model,) if isinstance(model, str) else (),
@@ -100,14 +167,53 @@ def review(context: AnalysisContext, classifier: Classifier | None = None) -> Re
         ),
     )
 
+    omitted = any(
+        warning.startswith((AVISO_ARQUIVO_OMITIDO, AVISO_DIRETORIO_OMITIDO))
+        for warning in report.warnings
+    )
+    # Ausência só pode ser comparada quando a mesma verificação terminou sem perda.
+    completed = {
+        "secrets": "security" in context.enabled_analyzers and "security" not in failed,
+        "bandit": security.bandit_completed and not security.bandit_partial,
+        "dependencies": len(security.manifests_audited) > 0
+        and not security.dependency_warnings
+        and len(security.manifests_audited) == len(context.dependency_files),
+        "qa": qa.suites_completed > 0
+        and qa.suites_completed == qa.suites_detected
+        and not qa_warnings,
+        "radon": performance.radon_completed and "performance" not in failed,
+        "python-structure": "performance" in context.enabled_analyzers
+        and "performance" not in failed
+        and performance.files_parsed == len(context.python_files),
+        **{
+            source: "typescript" not in failed
+            and typescript.files_parsed == len(context.script_files) > 0
+            and not typescript.partial_files
+            for source in (SECURITY_SOURCE, STRUCTURE_SOURCE)
+        },
+        "architecture": architecture is not None
+        and not (architecture.partial_files or architecture.skipped_files),
+    }
+    checks = tuple(check for check, available in completed.items() if available)
+    return report.model_copy(
+        update={
+            "priorities": build_priorities(report, architecture),
+            "completed_checks": () if omitted or limit_warning else checks,
+            "suppressed_priority_keys": suppressed_keys(report),
+        }
+    )
 
-def _external_findings(context: AnalysisContext, warnings: list[str]) -> list[Finding]:
+
+def _external_findings(
+    context: AnalysisContext, warnings: list[str]
+) -> tuple[list[Finding], list[str]]:
     """Agrega SARIF de ferramentas externas e de arquivos entregues na mão.
 
     Cada fonte falha isolada: uma ferramenta ausente ou um SARIF inválido vira
     aviso, sem derrubar a revisão.
     """
     findings: list[Finding] = []
+    sources: list[str] = []
     for name in context.enabled_tools:
         adapter = ADAPTERS.get(name)
         if adapter is None:
@@ -128,15 +234,17 @@ def _external_findings(context: AnalysisContext, warnings: list[str]) -> list[Fi
         )
         try:
             findings.extend(run_adapter(adapter, context, run_command))
+            sources.append(adapter.name)
         except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
             warnings.append(f"Ferramenta {adapter.name} falhou: {type(exc).__name__}")
     for path in context.sarif_inputs:
         try:
             payload = Path(path).read_text(encoding="utf-8")
             findings.extend(parse(payload, root=context.root))
+            sources.append("SARIF importado")
         except (OSError, ValueError) as exc:
             warnings.append(f"SARIF {path} não foi lido: {type(exc).__name__}")
-    return findings
+    return findings, sources
 
 
 def _warning_runner(

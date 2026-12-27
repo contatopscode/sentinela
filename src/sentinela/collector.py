@@ -104,7 +104,10 @@ LANGUAGE_BY_SUFFIX: dict[str, str] = {
 }
 
 # Teto padrão de tamanho para um arquivo ser lido como texto.
+DEFAULT_ANALYZERS = ("qa", "security", "performance", "architecture")
 DEFAULT_MAX_FILE_BYTES = 1_000_000
+
+_BINARY_ISSUE = "binário"
 
 
 def is_script_source(path: Path) -> bool:
@@ -115,20 +118,38 @@ def is_script_source(path: Path) -> bool:
     return path.suffix in SCRIPT_SUFFIXES
 
 
+_BINARY_PROBE_BYTES = 8192
+
+
+def _text_file_issue(path: Path, *, max_bytes: int) -> str | None:
+    """Motivo para o arquivo não ser lido como texto; None quando é texto legível.
+
+    Binário (`_BINARY_ISSUE`) é política de sempre; os demais motivos (limite de
+    tamanho e erro de leitura) deixam a varredura incompleta e são registrados.
+    Em arquivo acima do limite, a amostra de byte nulo vai até o limite de leitura,
+    em vez dos primeiros 8192 bytes, para não confundir binário grande com texto.
+    """
+    try:
+        size = path.stat().st_size
+        probe = max_bytes if size > max_bytes else _BINARY_PROBE_BYTES
+        with path.open("rb") as handle:
+            chunk = handle.read(probe)
+    except OSError as exc:
+        return f"erro de leitura ({type(exc).__name__})"
+    if b"\x00" in chunk:
+        return _BINARY_ISSUE
+    if size > max_bytes:
+        return f"acima do limite de {max_bytes} bytes"
+    return None
+
+
 def is_text_file(path: Path, *, max_bytes: int = DEFAULT_MAX_FILE_BYTES) -> bool:
     """Heurística de conteúdo: binário tem byte nulo e arquivo grande demais fica de fora.
 
     Não depende de extensão, para que qualquer linguagem seja coberta sem manter
     uma lista de sufixos que sempre fica desatualizada.
     """
-    try:
-        if path.stat().st_size > max_bytes:
-            return False
-        with path.open("rb") as handle:
-            chunk = handle.read(8192)
-    except OSError:
-        return False
-    return b"\x00" not in chunk
+    return _text_file_issue(path, max_bytes=max_bytes) is None
 
 
 def detect_languages(files: Iterable[Path]) -> tuple[str, ...]:
@@ -147,10 +168,14 @@ class AnalysisContext:
     python_files: tuple[Path, ...]
     script_files: tuple[Path, ...] = ()
     text_files: tuple[Path, ...] | None = None
+    # Arquivos de texto que ficaram fora da leitura (tamanho ou erro de leitura).
+    omitted_files: tuple[str, ...] = ()
+    # Diretórios que o percurso não conseguiu ler (permissão ou falha do sistema).
+    omitted_directories: tuple[str, ...] = ()
     languages: tuple[str, ...] = ()
     run_tests: bool = False
     allow_network_audit: bool = False
-    enabled_analyzers: tuple[str, ...] = ("qa", "security", "performance")
+    enabled_analyzers: tuple[str, ...] = DEFAULT_ANALYZERS
     enabled_tools: tuple[str, ...] = ()
     sarif_inputs: tuple[str, ...] = ()
     coverage_file: Path | None = None
@@ -191,7 +216,7 @@ def collect_context(
     *,
     run_tests: bool = False,
     allow_network_audit: bool = False,
-    enabled_analyzers: tuple[str, ...] = ("qa", "security", "performance"),
+    enabled_analyzers: tuple[str, ...] = DEFAULT_ANALYZERS,
     enabled_tools: tuple[str, ...] = (),
     sarif_inputs: tuple[str, ...] = (),
     max_findings: int = 200,
@@ -209,13 +234,25 @@ def collect_context(
     python_files: list[Path] = []
     script_files: list[Path] = []
     text_files: list[Path] = []
+    omitted_files: list[str] = []
+    omitted_directories: list[str] = []
+
+    def on_walk_error(error: OSError) -> None:
+        raw = error.filename if error.filename is not None else os.fspath(resolved)
+        path = Path(os.fsdecode(raw))
+        try:
+            relative = path.relative_to(resolved).as_posix()
+        except ValueError:
+            relative = path.name
+        omitted_directories.append(f"{relative}: erro ao percorrer ({type(error).__name__})")
+
     # Todo caminho não excluído conta para a detecção de linguagem, inclusive
     # arquivo grande ou binário: os limites de leitura não escondem a linguagem.
     language_files: list[Path] = []
     # Manifestos também ignoram os limites de leitura: quem os lê é o auditor.
     dependency_files: list[Path] = []
     package_json_files: list[Path] = []
-    for directory, dirnames, filenames in os.walk(resolved):
+    for directory, dirnames, filenames in os.walk(resolved, onerror=on_walk_error):
         base = Path(directory)
         relative_dir = base.relative_to(resolved)
         # Poda diretórios excluídos antes de descer (node_modules pode ter milhares de arquivos).
@@ -229,7 +266,8 @@ def collect_context(
             path = base / filename
             if path.is_symlink() or not path.is_file():
                 continue
-            if is_excluded(path.relative_to(resolved), excludes):
+            relative = path.relative_to(resolved)
+            if is_excluded(relative, excludes):
                 continue
             language_files.append(path)
             if manifest_kind(filename) is not None:
@@ -245,14 +283,20 @@ def collect_context(
             # Declarações de tipo e bundles minificados não são código escrito no
             # projeto, então ficam fora também da varredura de texto.
             generated = path.suffix in SCRIPT_SUFFIXES and not is_script
-            if not generated and is_text_file(path, max_bytes=max_file_bytes):
-                text_files.append(path)
+            if not generated:
+                issue = _text_file_issue(path, max_bytes=max_file_bytes)
+                if issue is None:
+                    text_files.append(path)
+                elif issue != _BINARY_ISSUE:
+                    omitted_files.append(f"{relative.as_posix()}: {issue}")
     ordered_text = tuple(sorted(text_files))
     return AnalysisContext(
         root=resolved,
         python_files=tuple(sorted(python_files)),
         script_files=tuple(sorted(script_files)),
         text_files=ordered_text,
+        omitted_files=tuple(sorted(omitted_files)),
+        omitted_directories=tuple(sorted(omitted_directories)),
         languages=detect_languages(language_files),
         run_tests=run_tests,
         allow_network_audit=allow_network_audit,

@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections.abc import Callable
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from sentinela.classify.openai_classifier import DecisionBatch, OpenAIClassifier
 from sentinela.classify.router import BudgetedClassifier
 from sentinela.collector import AnalysisContext, collect_context
 from sentinela.guardrails import cap_findings
-from sentinela.masking import mask_finding, mask_text
+from sentinela.masking import mask_finding, mask_free_text, mask_text
 from sentinela.models import Analyzer, Decision, Finding, Report, Severity
 from sentinela.orchestrator import review
 from sentinela.report.json_out import render as render_json
@@ -221,6 +222,149 @@ def test_mask_text_hides_sk_tokens_but_not_short_names() -> None:
     assert "sk-examplesecret9876" not in mask_text("chave sk-examplesecret9876 aqui")
     assert "sk-exampleSecret9876" not in mask_text("sk-exampleSecret9876")
     assert mask_text("sk-learn") == "sk-learn"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'password="abcDEF123456\" TOPSECRET987654"',
+        r"password='abcDEF123456\' TOPSECRET987654'",
+        r"token=`abcDEF123456\` TOPSECRET987654`",
+    ],
+)
+def test_mask_text_handles_escaped_quotes(text: str) -> None:
+    masked = mask_text(text)
+
+    assert "TOPSECRET987654" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        r'password="abcDEF123456\" TOPSECRET987654',
+        r"password='abcDEF123456\' TOPSECRET987654",
+        r"token=`abcDEF123456\` TOPSECRET987654",
+    ],
+)
+def test_mask_text_masks_unclosed_quotes(text: str) -> None:
+    masked = mask_text(text)
+
+    assert "TOPSECRET987654" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+
+
+def test_mask_text_counts_escaped_sequences_as_two_raw_characters() -> None:
+    masked = mask_text(r"hardcoded password 'ab\\cdef'")
+
+    assert r"ab\\cdef" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+    assert mask_text(r"hardcoded password 'ab\cdef'") == r"hardcoded password 'ab\cdef'"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hardcoded password `abcDEF123456` done",
+        "hardcoded password 'abcDEF123456' done",
+        'hardcoded "password" "abcDEF123456" done',
+        "hardcoded `password` `abcDEF123456` done",
+        "hardcoded password`abcDEF123456` done",
+        'hardcoded password"abcDEF123456" done',
+        "hardcoded password'abcDEF123456' done",
+        "hardcoded `password ` `abcDEF123456` done",
+        "hardcoded ```password``` ```abcDEF123456``` done",
+        "hardcoded `password `: `abcDEF123456` done",
+        "hardcoded `password ` = `abcDEF123456` done",
+        'hardcoded "password ": "abcDEF123456" done',
+        "User's password'abcDEF123456' done",
+        'hardcoded ["TOKEN" ]: "abcDEF123456" done',
+        'hardcoded ["TOKEN" ] = "abcDEF123456" done',
+        'hardcoded [ "TOKEN" ]: "abcDEF123456" done',
+        "hardcoded `password` `token` `abcDEF123456` done",
+        "hardcoded password `token` `abcDEF123456` done",
+        "hardcoded `password` abcDEF123456 done",
+        "hardcoded `password` abcDEF123456 more_text",
+        "hardcoded `password` abcDEF123456 `done`",
+        "hardcoded password abcDEF123456 done",
+    ],
+)
+def test_mask_text_masks_value_without_separator(text: str) -> None:
+    masked = mask_text(text)
+
+    assert "abcDEF123456" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+    assert "done" in masked or "more_text" in masked
+
+
+@pytest.mark.parametrize("mask", [mask_free_text, mask_text])
+@pytest.mark.parametrize(
+    ("prefix", "value"),
+    [
+        ("hardcoded password instructions ", '"abcDEF123456"'),
+        ("hardcoded `password` instructions ", '"abcDEF123456"'),
+        ("hardcoded `password` `password` ", "`abcDEF123456`"),
+        ("hardcoded `password` `credential` ", "`abcDEF123456`"),
+        ("hardcoded `password` `secret_key` ", "`abcDEF123456`"),
+        ("password ", "abcDEF123456" + "a" * 510),
+        ("password ", "`password`"),
+    ],
+)
+def test_masks_entire_value_after_prose_or_chained_name(
+    mask: Callable[[str], str], prefix: str, value: str
+) -> None:
+    delimiter = value[0] if value[0] in ('"', "`") else ""
+    assert mask(f"{prefix}{value} done") == (
+        f"{prefix}{delimiter}[SEGREDO:mascarado]{delimiter} done"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hardcoded password ```abcDEF123456",
+        "hardcoded password ```abc``DEF123456 done",
+        "password: ```abc``DEF123456 done",
+        "password = ```abc``DEF123456 done",
+    ],
+)
+def test_mask_text_masks_unclosed_triple_backticks_without_separator(text: str) -> None:
+    masked = mask_text(text)
+
+    assert "abc" not in masked
+    assert "DEF123456" not in masked
+    assert "[SEGREDO:mascarado]" in masked
+
+
+def test_mask_finding_masks_value_without_separator() -> None:
+    original = _finding(evidence="password: ```abc``DEF123456 done").model_copy(
+        update={"title": "hardcoded `password `: `abcDEF123456` done"}
+    )
+    masked = mask_finding(original)
+
+    assert "abcDEF123456" not in masked.title
+    assert "DEF123456" not in masked.evidence
+    assert "[SEGREDO:mascarado]" in masked.title
+    assert "[SEGREDO:mascarado]" in masked.evidence
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hardcoded password `short` follow the setup instructions",
+        "hardcoded password`short` follow the setup instructions",
+        "hardcoded password ```short``` follow the setup instructions",
+        "hardcoded `password` follow the setup",
+        "hardcoded `password` follow the instructions",
+        "hardcoded `password` version2024 is required",
+        "hardcoded `password ` follow the setup",
+        'hardcoded "password" follow the setup',
+        "hardcoded `password `: use env",
+        "hardcoded `password` `short` follow the setup",
+    ],
+)
+def test_mask_text_keeps_short_backtick_prose(text: str) -> None:
+    assert mask_text(text) == text
 
 
 def test_cache_reuses_decision_and_remaps_finding_id(tmp_path: Path) -> None:

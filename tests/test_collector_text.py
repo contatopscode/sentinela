@@ -41,8 +41,83 @@ def test_binary_and_oversized_files_stay_out(tmp_path: Path) -> None:
 
     found = {path.name for path in context.text_files}
     assert found == {"ok.txt"}
+    assert context.omitted_files == ("grande.sql: acima do limite de 1024 bytes",)
     assert not is_text_file(tmp_path / "imagem.png")
     assert not is_text_file(tmp_path / "grande.sql", max_bytes=1024)
+
+
+def test_unreadable_file_is_recorded_as_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write(tmp_path, "ok.txt")
+    ilegivel = _write(tmp_path, "ilegivel.txt")
+    original = Path.open
+
+    def open_falha(self: Path, *args, **kwargs):
+        if self == ilegivel:
+            raise PermissionError("sem permissao")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_falha)
+
+    context = collect_context(tmp_path)
+
+    assert [path.name for path in context.text_files] == ["ok.txt"]
+    assert context.omitted_files == ("ilegivel.txt: erro de leitura (PermissionError)",)
+
+
+def test_oversized_binary_is_not_recorded_as_omitted(tmp_path: Path) -> None:
+    _write(tmp_path, "ok.txt", "texto\n")
+    (tmp_path / "grande.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00" + b"x" * 4096)
+
+    context = collect_context(tmp_path, max_file_bytes=1024)
+
+    assert {path.name for path in context.text_files} == {"ok.txt"}
+    assert context.omitted_files == ()
+
+
+def test_oversized_binary_with_late_nul_is_not_omitted(tmp_path: Path) -> None:
+    _write(tmp_path, "ok.txt", "texto\n")
+    # Byte nulo depois dos primeiros 8192 bytes, mas dentro do limite de leitura.
+    (tmp_path / "grande.bin").write_bytes(b"a" * 9000 + b"\x00" + b"b" * 2000)
+
+    context = collect_context(tmp_path, max_file_bytes=10_000)
+
+    assert {path.name for path in context.text_files} == {"ok.txt"}
+    assert context.omitted_files == ()
+
+
+def test_oversized_file_without_nul_in_read_limit_counts_as_omitted(tmp_path: Path) -> None:
+    _write(tmp_path, "ok.txt", "texto\n")
+    # O byte nulo fica além do limite de leitura: o arquivo é tratado como texto
+    # omitido (fail-closed) até o próximo limite configurado.
+    (tmp_path / "grande.bin").write_bytes(b"a" * 1030 + b"\x00" + b"b" * 1000)
+
+    context = collect_context(tmp_path, max_file_bytes=1024)
+
+    assert {path.name for path in context.text_files} == {"ok.txt"}
+    assert context.omitted_files == ("grande.bin: acima do limite de 1024 bytes",)
+
+
+def test_unreadable_directory_is_recorded_as_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bloqueado = tmp_path / "bloqueado"
+
+    def walk_falho(top: str | Path, *, onerror=None, **kwargs):
+        erro = PermissionError("sem permissao")
+        erro.filename = str(bloqueado)
+        if onerror is not None:
+            onerror(erro)
+        yield str(top), [], ["ok.txt"]
+
+    _write(tmp_path, "ok.txt")
+    monkeypatch.setattr("sentinela.collector.os.walk", walk_falho)
+
+    context = collect_context(tmp_path)
+
+    assert [path.name for path in context.text_files] == ["ok.txt"]
+    assert context.omitted_directories == ("bloqueado: erro ao percorrer (PermissionError)",)
 
 
 def test_declarations_and_minified_bundles_are_not_project_code(tmp_path: Path) -> None:

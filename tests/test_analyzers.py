@@ -66,7 +66,7 @@ def test_bandit_and_dependency_audit_are_controlled_by_context(tmp_path: Path) -
 
     def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
         commands.append(command)
-        return 0, "[]", ""
+        return 0, '{"results": []}', ""
 
     source = tmp_path / "app.py"
     source.write_text("value = 1\n", encoding="utf-8")

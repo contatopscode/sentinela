@@ -244,6 +244,137 @@ def test_composite_identifiers_and_unquoted_values_are_masked(
     assert "[SEGREDO" in finding.title
 
 
+@pytest.mark.parametrize(
+    ("message", "secret"),
+    [
+        (r'password="abcDEF123456\" TOPSECRET987654"', "TOPSECRET987654"),
+        (r"password='abcDEF123456\' TOPSECRET987654'", "TOPSECRET987654"),
+        (r'token="abcDEF123456\" TOPSECRET987654"', "TOPSECRET987654"),
+        (r"token=`abcDEF123456\` TOPSECRET987654`", "TOPSECRET987654"),
+        (r"hardcoded password 'abcDEF123456\' TOPSECRET987654'", "TOPSECRET987654"),
+    ],
+)
+def test_escaped_quotes_do_not_leak_the_value_suffix(
+    tmp_path: Path, message: str, secret: str
+) -> None:
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert secret not in finding.title
+    assert "[SEGREDO" in finding.title
+
+
+@pytest.mark.parametrize(
+    ("message", "secret"),
+    [
+        (r'password="abcDEF123456\" TOPSECRET987654', "TOPSECRET987654"),
+        (r"password='abcDEF123456\' TOPSECRET987654", "TOPSECRET987654"),
+        (r"token=`abcDEF123456\` TOPSECRET987654", "TOPSECRET987654"),
+        (r"hardcoded password 'abcDEF123456\' TOPSECRET987654", "TOPSECRET987654"),
+        (r"hardcoded password `abcDEF123456\` TOPSECRET987654", "TOPSECRET987654"),
+        ("hardcoded password ```abc``DEF123456 TOPSECRET987654", "TOPSECRET987654"),
+        ("password: ```abc``DEF123456 TOPSECRET987654", "TOPSECRET987654"),
+    ],
+)
+def test_unclosed_quotes_mask_the_rest_of_the_message(
+    tmp_path: Path, message: str, secret: str
+) -> None:
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert secret not in finding.title
+    assert "[SEGREDO" in finding.title
+
+
+def test_escaped_value_with_eight_raw_characters_is_masked(tmp_path: Path) -> None:
+    message = r"hardcoded password 'ab\\cdef'"
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert r"ab\\cdef" not in finding.title
+    assert "[SEGREDO" in finding.title
+
+
+def test_closed_backtick_value_without_separator_is_masked_and_keeps_context(
+    tmp_path: Path,
+) -> None:
+    message = "hardcoded password `abcDEF123456` done"
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert "abcDEF123456" not in finding.title
+    assert "[SEGREDO:mascarado]" in finding.title
+    assert "done" in finding.title
+
+
+def test_escaped_backtick_value_without_separator_masks_the_whole_value(
+    tmp_path: Path,
+) -> None:
+    message = r"hardcoded password `abcDEF123456\` TOPSECRET987654`"
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert "abcDEF123456" not in finding.title
+    assert "TOPSECRET987654" not in finding.title
+    assert "[SEGREDO:mascarado]" in finding.title
+
+
+def test_short_backtick_value_in_prose_is_kept(tmp_path: Path) -> None:
+    message = "hardcoded password `short` follow the setup instructions"
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert finding.title == message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "hardcoded `password` `abcDEF123456` done",
+        'hardcoded "password" "abcDEF123456" done',
+        "hardcoded 'password' 'abcDEF123456' done",
+        "hardcoded `password ` `abcDEF123456` done",
+        "hardcoded ```password``` ```abcDEF123456``` done",
+        "hardcoded `password `: `abcDEF123456` done",
+        "hardcoded `password ` = `abcDEF123456` done",
+        'hardcoded ["TOKEN" ]: "abcDEF123456" done',
+        'hardcoded ["TOKEN" ] = "abcDEF123456" done',
+        "hardcoded `password` `token` `abcDEF123456` done",
+        "hardcoded `password` abcDEF123456 done",
+        "hardcoded `password` abcDEF123456 more_text",
+    ],
+)
+def test_quoted_credential_name_does_not_block_the_value_masking(
+    tmp_path: Path, message: str
+) -> None:
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert "abcDEF123456" not in finding.title
+    assert "[SEGREDO:mascarado]" in finding.title
+    assert "done" in finding.title or "more_text" in finding.title
+
+
+def test_quoted_credential_name_without_secret_keeps_prose(tmp_path: Path) -> None:
+    for message in (
+        "hardcoded `password` follow the setup",
+        "hardcoded `password` follow the instructions",
+        "hardcoded `password ` follow the setup",
+        "hardcoded `password `: use env",
+    ):
+        (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+        assert finding.title == message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "hardcoded password`abcDEF123456` done",
+        'hardcoded password"abcDEF123456" done',
+        "hardcoded password'abcDEF123456' done",
+    ],
+)
+def test_immediate_quoted_value_without_separator_is_masked(tmp_path: Path, message: str) -> None:
+    (finding,) = parse(_document([_result(message={"text": message})]), root=tmp_path)
+
+    assert "abcDEF123456" not in finding.title
+    assert "[SEGREDO:mascarado]" in finding.title
+    assert "done" in finding.title
+
+
 @pytest.mark.parametrize("unit", ["token", "password.", "secret    "])
 def test_long_messages_do_not_stall_the_masking(tmp_path: Path, unit: str) -> None:
     """A mensagem vem de fora; um padrão quadrático levaria minutos aqui."""

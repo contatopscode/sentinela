@@ -80,7 +80,10 @@ class InvalidResponseError(ValueError):
 
 
 def audit_dependencies(
-    context: AnalysisContext, runner: CommandRunner, warnings: list[str]
+    context: AnalysisContext,
+    runner: CommandRunner,
+    warnings: list[str],
+    completed: list[str] | None = None,
 ) -> list[Finding]:
     """Audita cada manifesto coletado; a falha de um não impede os demais."""
     if not context.dependency_files:
@@ -107,7 +110,11 @@ def audit_dependencies(
                 continue
             try:
                 code, stdout, _ = runner(command, isolated)
-                findings.extend(_findings(tool, code, stdout, manifest, warnings))
+                audited = _findings(tool, code, stdout, manifest, warnings)
+                if audited is not None:
+                    findings.extend(audited)
+                    if completed is not None:
+                        completed.append(manifest)
             except ToolUnavailableError:
                 missing.add(tool)
                 warnings.append(f"Ferramenta opcional ausente: {tool}")
@@ -247,21 +254,21 @@ def _project_dependencies(raw: bytes) -> list[str]:
 
 def _findings(
     tool: str, code: int, stdout: str, manifest: str, warnings: list[str]
-) -> list[Finding]:
+) -> list[Finding] | None:
     # stdout e stderr nunca vão para os avisos: podem trazer caminho, URL ou credencial.
     if code not in {0, 1} or not stdout.strip():
         warnings.append(_failure(manifest, tool, f"código {code}"))
-        return []
+        return None
     try:
         if tool == "npm":
             return parse_npm_audit(stdout, manifest)
         findings, skipped = parse_pip_audit(stdout, manifest)
     except ToolReportedError:
         warnings.append(_failure(manifest, tool, f"código {code}"))
-        return []
+        return None
     except (ValueError, RecursionError):
         warnings.append(_failure(manifest, tool, "resposta inválida"))
-        return []
+        return None
     if skipped:
         warnings.append(
             f"Auditoria de dependências ignorou {skipped} dependência(s) "
@@ -333,6 +340,7 @@ def parse_pip_audit(payload: str, manifest: str) -> tuple[list[Finding], int]:
                 Finding(
                     id=f"pip-audit:{manifest}:{safe_name}:{safe_id}",
                     analyzer=Analyzer.SECURITY,
+                    source="dependencies",
                     rule=safe_id,
                     title=_safe_text(f"Vulnerabilidade reportada em {safe_name}"),
                     file=manifest,
@@ -370,6 +378,7 @@ def parse_npm_audit(payload: str, manifest: str) -> list[Finding]:
                 Finding(
                     id=f"npm-audit:{manifest}:{safe_package}:{rule}",
                     analyzer=Analyzer.SECURITY,
+                    source="dependencies",
                     rule=rule,
                     title=_safe_text(f"Vulnerabilidade em {safe_package}: {title}"),
                     file=manifest,

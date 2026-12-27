@@ -32,6 +32,10 @@ class Finding(BaseModel):
     file: str
     line: int | None = Field(default=None, ge=1)
     evidence: str = ""
+    # Identidade de conteúdo para o baseline: hash, nunca texto bruto do achado.
+    # Fica fora das saídas (JSON, SARIF) para não mudar o contrato do relatório.
+    fingerprint: str = Field(default="", exclude=True)
+    source: str = Field(default="", exclude=True)
     raw_severity: Severity
 
 
@@ -55,6 +59,79 @@ class ExecutionMetadata(BaseModel):
     estimated_cost_usd: float = Field(default=0, ge=0)
 
 
+class CoverageStatus(StrEnum):
+    VERIFIED = "verified"
+    PARTIAL = "partial"
+    NOT_VERIFIED = "not_verified"
+
+    @property
+    def label(self) -> str:
+        return {
+            CoverageStatus.VERIFIED: "Verificada",
+            CoverageStatus.PARTIAL: "Parcial",
+            CoverageStatus.NOT_VERIFIED: "Não verificada",
+        }[self]
+
+
+class CoverageEntry(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    area: str
+    status: CoverageStatus
+    details: tuple[str, ...]
+
+
+class Evidence(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source: str
+    rule: str
+    file: str
+    line: int | None = None
+    detail: str
+
+
+class Priority(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str
+    area: str
+    severity: Severity
+    title: str
+    confidence: str
+    impact: str
+    correction: str
+    verification: str
+    evidence: tuple[Evidence, ...]
+
+
+class ReviewChanges(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    previous_revision: str
+    new: int
+    persistent: int
+    resolved: int
+    unverified: int
+    states: dict[str, str]
+    resolved_items: tuple[str, ...] = ()
+    unverified_items: tuple[str, ...] = ()
+
+
+class ReviewProfile(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    sentinela_version: str
+    classifier: str
+    languages: tuple[str, ...]
+    analyzers: tuple[str, ...]
+    excludes: tuple[str, ...]
+    tools_requested: tuple[str, ...]
+    sources_received: tuple[str, ...]
+    run_tests: bool
+    network_audit: bool
+
+
 class Report(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -63,6 +140,13 @@ class Report(BaseModel):
     decisions: tuple[Decision, ...] = ()
     suggestions: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    coverage: tuple[CoverageEntry, ...] = ()
+    priorities: tuple[Priority, ...] = ()
+    revision: str | None = None
+    changes: ReviewChanges | None = None
+    profile: ReviewProfile | None = None
+    completed_checks: tuple[str, ...] = ()
+    suppressed_priority_keys: frozenset[str] = Field(default=frozenset(), exclude=True)
     metadata: ExecutionMetadata = Field(default_factory=ExecutionMetadata)
 
 

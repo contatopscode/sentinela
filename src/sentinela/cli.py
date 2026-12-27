@@ -4,13 +4,26 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from sentinela import __version__
 from sentinela.classify.router import build_classifier
 from sentinela.collector import collect_context
 from sentinela.config import load_settings
+from sentinela.gate import (
+    BaselineKey,
+    baseline_keys,
+    blocking_findings,
+    has_omitted_files,
+    is_truncated,
+    load_baseline,
+    write_baseline,
+)
+from sentinela.models import Severity
 from sentinela.orchestrator import review
+from sentinela.remote_git import working_tree_revision
 from sentinela.report import json_out, markdown, sarif
+from sentinela.review_history import comparison, load_snapshot, save_snapshot, scope_key, snapshot
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -63,6 +76,34 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Lista cada provável falso positivo no relatório Markdown, em vez de agrupá-los",
     )
+    review.add_argument(
+        "--fail-on",
+        choices=("none", *(severity.value for severity in Severity)),
+        help="Sai com código 1 se houver achado novo com esta severidade ou maior",
+    )
+    review.add_argument(
+        "--baseline",
+        metavar="ARQUIVO",
+        help="Achados conhecidos, que não reprovam o --fail-on",
+    )
+    review.add_argument(
+        "--write-baseline",
+        metavar="ARQUIVO",
+        help="Grava os achados atuais como baseline",
+    )
+
+    review.add_argument(
+        "--compare-review",
+        type=Path,
+        metavar="ARQUIVO",
+        help="Compara com um registro anterior do diagnóstico",
+    )
+    review.add_argument(
+        "--save-review",
+        type=Path,
+        metavar="ARQUIVO",
+        help="Salva um registro local para comparação futura",
+    )
 
     subparsers.add_parser("eval", help="Executa a avaliação local")
     subparsers.add_parser("version", help="Exibe a versão instalada")
@@ -96,7 +137,27 @@ def main(argv: list[str] | None = None) -> int:
                 passthrough_env=settings.passthrough_env,
                 extra_excludes=settings.excludes + tuple(args.exclude),
             )
-            report = review(context, classifier=build_classifier(settings))
+            classifier = build_classifier(settings)
+            report = review(
+                context,
+                classifier=classifier,
+                revision=working_tree_revision(context.root),
+            )
+            if args.compare_review or args.save_review:
+                current = snapshot(
+                    report,
+                    scope_key(
+                        context,
+                        str(context.root),
+                        f"{settings.classifier}:{settings.classifier_model}",
+                    ),
+                )
+                if args.compare_review:
+                    previous = load_snapshot(args.compare_review)
+                    changes, current = comparison(report, current, previous)
+                    report = report.model_copy(update={"changes": changes})
+                if args.save_review:
+                    save_snapshot(args.save_review, current)
         except (OSError, RuntimeError, ValueError) as exc:
             print(f"sentinela: {exc}", file=sys.stderr)
             return 2
@@ -111,18 +172,58 @@ def main(argv: list[str] | None = None) -> int:
         else:
             rendered = sarif.render(report)
         if args.sarif_output:
-            from pathlib import Path
-
             try:
                 Path(args.sarif_output).write_text(sarif.render(report) + "\n", encoding="utf-8")
             except OSError as exc:
                 print(f"sentinela: não foi possível gravar o SARIF: {exc}", file=sys.stderr)
                 return 2
+        known: frozenset[BaselineKey] = frozenset()
+        baseline = settings.baseline if args.baseline is None else args.baseline
+        if args.write_baseline is not None:
+            try:
+                write_baseline(Path(args.write_baseline), report)
+            except OSError as exc:
+                print(f"sentinela: não foi possível gravar o baseline: {exc}", file=sys.stderr)
+                return 2
+            # O que acabou de ser gravado prevalece sobre um baseline anterior.
+            known = baseline_keys(report)
+        elif baseline is not None:
+            try:
+                known = load_baseline(Path(baseline), max_bytes=settings.max_file_bytes)
+            except (OSError, ValueError) as exc:
+                print(f"sentinela: baseline: {exc}", file=sys.stderr)
+                return 2
         print(rendered)
+        threshold = settings.fail_on
+        if args.fail_on is not None:
+            threshold = None if args.fail_on == "none" else Severity(args.fail_on)
+        if threshold is not None:
+            blocking = blocking_findings(report, known, threshold)
+            if blocking:
+                print(
+                    f"sentinela: {len(blocking)} achado(s) novo(s) com severidade mínima "
+                    f"{threshold.value}.",
+                    file=sys.stderr,
+                )
+                return 1
+            if is_truncated(report):
+                print(
+                    "sentinela: gate reprovado: o relatório foi truncado por "
+                    "SENTINELA_MAX_FINDINGS; aumente o teto para avaliar todos os achados.",
+                    file=sys.stderr,
+                )
+                return 1
+            if has_omitted_files(report):
+                print(
+                    "sentinela: gate reprovado: a varredura não leu todo o conteúdo "
+                    "(limite SENTINELA_MAX_FILE_BYTES, erro de leitura ou diretório "
+                    "inacessível); veja os avisos do relatório.",
+                    file=sys.stderr,
+                )
+                return 1
         return 0
     if args.command == "eval":
         import runpy
-        from pathlib import Path
 
         project_root = Path(__file__).resolve().parents[2]
         if not (project_root / "eval" / "run_eval.py").is_file():

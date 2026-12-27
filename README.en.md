@@ -69,6 +69,42 @@ In Markdown, likely false positives are grouped by rule; use `--show-false-posit
 
 Virtual environments, `node_modules`, caches and `.git` are skipped. To skip other directories, use `--exclude PATH` (repeatable) or `SENTINELA_EXCLUDE` (comma-separated). A bare name matches at any depth; a path containing `/` is matched from the root.
 
+### Blocking and baseline
+
+By default the review only reports and exits with code 0. `--fail-on SEVERITY` (`critical`, `high`, `medium`, `low` or `info`) fails the run when there is a new finding at that severity or above:
+
+```bash
+sentinela review . --write-baseline base.json            # records the current findings
+sentinela review . --fail-on high --baseline base.json   # fails only on new ones
+```
+
+- `SENTINELA_FAIL_ON` and `SENTINELA_BASELINE` do the same through the environment; the option wins over the variable, and `--fail-on none` turns blocking off.
+- Exit codes: `0` review done and gate passed (or off); `1` there is a new finding; `2` usage or operational error (path, configuration, baseline unreadable or larger than `SENTINELA_MAX_FILE_BYTES`, failure writing the baseline or SARIF).
+- A new finding is one outside the baseline; without a baseline, all of them count. A finding the classifier marks as a false positive does not block.
+- The baseline identifies each finding by its id plus a content fingerprint (a hash, never the secret text); for a private key, the block is hashed from `BEGIN` to the `END` of the header's own family (including a single-line key, without text after `END`), up to 512 lines. Several keys on the same line produce one finding per block, with a `:2`, `:3`… suffix from the second one on; on a key's line only the `BEGIN` and `END` markers are masked for the other rules, so each distinct secret on the same line (before `BEGIN`, after `END`, before `END` or several on one line) gets its own finding — matches of the same rule get a `:2`, `:3`… suffix in the id — fingerprinted from the value that triggered it, and a placeholder before it does not hide a real literal value. The same text with the same value matched by two rules counts once; overlapping matches with different values (such as a token inside a larger value) produce separate findings, each fingerprinted from its own value. A placeholder is only recognized at the start of a word or segment, not in the middle of a larger token, and a value carrying a specific token (AWS, GitHub) is not discarded as a placeholder or as a reference (even with a prefix or symbol such as `env.`, `*`, `<` or `{`, or with a bare `&`, spaces or escaped quotes inside quotes): the whole value gets its own finding; following parameters separated by `&`, `;` or `,` stay outside that value. A larger block, one without a closing marker or with another `BEGIN` before `END` marks the scan as incomplete and fails the gate. Replacing a secret on the same line, or the body of a private key while keeping the header, counts as a new finding; if the line or the content changes, the finding may block again.
+- The file holds id, fingerprint, analyzer, rule, file and line, never title or evidence. `--write-baseline` takes precedence over `--baseline` in the same run.
+- A failing analyzer, external tool or SARIF input becomes a report warning and does not fail the run. If the `SENTINELA_MAX_FINDINGS` cap (default 200) truncates the report, if any text file is left out of the scan (above `SENTINELA_MAX_FILE_BYTES` or a read error, warning `Arquivo não lido:`) or if a directory cannot be walked (warning `Diretório não lido:`), the gate fails with code 1 instead of judging an incomplete scan: raise the cap or the file limit, or reduce noise with `--exclude`. Binaries are recognized by a NUL byte in the sample (first 8192 bytes, or up to `SENTINELA_MAX_FILE_BYTES` for a file above the limit) and stay out of the scan; a file above the limit without a NUL byte in that sample counts as an omitted text file and fails the gate.
+
+#### pre-push hook
+
+To block `git push` in a reviewed project, create the baseline once, at its root:
+
+```bash
+sentinela review . --write-baseline .git/sentinela-baseline.json
+```
+
+Then create the hook (if a `pre-push` hook already exists, add the command to it instead of overwriting it, keeping `|| exit $?` so a later successful command cannot hide a Sentinela failure):
+
+```sh
+cat > .git/hooks/pre-push <<'EOF'
+#!/bin/sh
+sentinela review . --fail-on high --baseline .git/sentinela-baseline.json || exit $?
+EOF
+chmod +x .git/hooks/pre-push
+```
+
+The hook runs at the repository root and analyzes the files as they are on disk, not the commits being pushed. Do not add `--run-tests` or `--network-audit`: running tests and accessing the network should not happen on an automatic trigger. Anything under `.git/` is not versioned; to version the baseline, use another path. In worktrees and submodules `.git` is a file, so another path is needed there too.
+
 ### GitHub Action
 
 The local Action posts a single pull request comment and updates it on every run. On fork PRs without write permission, the report stays in the job summary only. The calling workflow must grant only the permissions specified in the plan: `contents: read` and `pull-requests: write`.
@@ -129,7 +165,7 @@ Sentinela aggregates results from tools that emit SARIF 2.1.0 instead of reimple
 - `--tool NAME` (repeatable) or `SENTINELA_TOOLS`, running a tool from the registry: `semgrep`, `trivy` and `ruff` (Python). This is opt-in: the tools must be installed, and Semgrep and Trivy download rules or databases from the network.
 - `--sarif-input FILE` (repeatable) or `SENTINELA_SARIF_INPUT`, aggregating an already generated SARIF file from any other tool.
 
-Each result becomes a finding with tool, rule, file, line and severity; accepted suppressions are dropped. When the rule declares no analyzer, tags define the area (security, performance or quality). The message goes through masking before becoming a title and the evidence stays empty; masking recognizes composite identifiers (`DB_PASSWORD`, `AWS_SECRET_ACCESS_KEY`) and unquoted values, preferring to over-mask rather than leak. Relative URIs are normalized, and one pointing outside the root keeps only the file name. A missing tool, an unreadable SARIF or an exit code other than 0 becomes a warning without failing the rest of the review; on a failure code the tool output is discarded.
+Each result becomes a finding with tool, rule, file, line and severity; accepted suppressions are dropped. When the rule declares no analyzer, tags define the area (security, performance or quality). The message goes through masking before becoming a title and the evidence stays empty; masking recognizes composite identifiers (`DB_PASSWORD`, `AWS_SECRET_ACCESS_KEY`), unquoted values, and same-family quoted values (double, single or backtick quotes) with escaped quotes — an escaped quote does not end the value, so the suffix after it is masked too —, as well as unclosed quotes, which mask the rest of the line, preferring to over-mask rather than leak. Relative URIs are normalized, and one pointing outside the root keeps only the file name. A missing tool, an unreadable SARIF or an exit code other than 0 becomes a warning without failing the rest of the review; on a failure code the tool output is discarded.
 
 Adapters that declare a language (currently `ruff`) only run when it is detected from file extensions; if an enabled tool does not apply, the report says so in a warning. When no language is detected at all, the requested tool runs anyway. When a tool matches a detected language and is not enabled, the report suggests it with the `--tool` command: in `suggestions` in JSON and in the "Sugestões" section in Markdown.
 
@@ -143,7 +179,7 @@ Text files larger than `SENTINELA_MAX_FILE_BYTES` (default 1 MiB) and binary fil
 
 `SENTINELA_CLASSIFIER` accepts `fake` (default) or `openai`. Fake mode makes no external calls. To enable OpenAI, set `OPENAI_API_KEY`, `SENTINELA_CLASSIFIER_MODEL`, `SENTINELA_INPUT_COST_PER_1K_USD`, and `SENTINELA_OUTPUT_COST_PER_1K_USD`. Prices must match the provider's current pricing. `SENTINELA_MAX_COST_USD` sets the per-run estimated budget. The estimate uses token usage returned by the SDK and a reservation based on input size and the output limit; it cannot guarantee the exact billed amount.
 
-Before any model call, common keys, tokens, credential assignments, and high-entropy strings are masked. Sent evidence is limited by `SENTINELA_MAX_EVIDENCE_CHARS`. The response must validate against the Pydantic schema and contain exactly the submitted IDs; invalid responses receive up to two retries. If they remain invalid, the original severity is retained and the finding is marked unclassified.
+Before any model call, common keys, tokens, credential assignments (including same-family double, single or backtick quotes, with escaped or unclosed quotes), values without a separator starting at 8 raw characters (quoted — each escaped sequence counts as two — or credential-like unquoted tokens) and high-entropy strings are masked. Sent evidence is limited by `SENTINELA_MAX_EVIDENCE_CHARS`. The response must validate against the Pydantic schema and contain exactly the submitted IDs; invalid responses receive up to two retries. If they remain invalid, the original severity is retained and the finding is marked unclassified.
 
 `SENTINELA_MAX_FINDINGS`, `SENTINELA_MAX_FINDINGS_PER_CALL`, `SENTINELA_MAX_OUTPUT_TOKENS`, `SENTINELA_TOOL_TIMEOUT_SECONDS`, `SENTINELA_REQUEST_TIMEOUT_SECONDS`, and `SENTINELA_MAX_REPORT_CHARS` adjust process and report limits.
 

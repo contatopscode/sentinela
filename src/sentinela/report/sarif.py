@@ -115,5 +115,18 @@ def render(report: Report) -> str:
         run["invocations"] = [
             {"executionSuccessful": True, "toolExecutionNotifications": notifications}
         ]
+    properties: dict[str, object] = {}
+    if report.coverage:
+        properties["coverage"] = [entry.model_dump(mode="json") for entry in report.coverage]
+    if report.priorities:
+        properties["priorities"] = [item.model_dump(mode="json") for item in report.priorities]
+    if report.changes:
+        properties["changes"] = report.changes.model_dump(mode="json")
+    if report.profile:
+        properties["profile"] = report.profile.model_dump(mode="json")
+    if report.revision:
+        properties["revision"] = report.revision
+    if properties:
+        run["properties"] = properties
     payload = {"$schema": SARIF_SCHEMA, "version": "2.1.0", "runs": [run]}
     return json.dumps(payload, ensure_ascii=False, indent=2)

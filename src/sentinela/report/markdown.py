@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
-from sentinela.models import Decision, Finding, Report, Severity
+from sentinela.models import CoverageStatus, Decision, Finding, Report, Severity
 
 _ORDER = {severity: index for index, severity in enumerate(Severity)}
 
@@ -14,6 +14,7 @@ def render(
     *,
     max_chars: int = 50000,
     show_false_positives: bool = False,
+    include_findings: bool = True,
 ) -> str:
     decisions = {decision.finding_id: decision for decision in report.decisions}
     actionable: list[tuple[Finding, Decision | None]] = []
@@ -27,41 +28,111 @@ def render(
     actionable.sort(key=lambda item: (_ORDER[_severity(*item)], item[0].file, item[0].line or 0))
 
     lines = ["# Relatório Sentinela", "", report.summary]
-    if actionable:
-        counts = Counter(_severity(*item) for item in actionable)
-        lines.extend(["", "| Severidade | Achados |", "|---|---|"])
+    if report.revision:
+        lines.extend(["", f"Revisão: {report.revision}"])
+    if report.changes:
+        changes = report.changes
         lines.extend(
-            f"| {severity.value} | {counts[severity]} |"
-            for severity in Severity
-            if counts[severity]
+            [
+                "",
+                "## Comparação",
+                "",
+                f"Anterior: {changes.previous_revision}",
+                (
+                    f"{changes.new} nova(s), {changes.persistent} persistente(s), "
+                    f"{changes.resolved} resolvida(s), {changes.unverified} não verificável(is)."
+                ),
+            ]
         )
-    lines.extend(["", "## Achados"])
-    if not actionable:
-        lines.extend(["", "Nenhum achado que exija ação."])
-    for finding, decision in actionable:
-        lines.extend(_finding_lines(finding, decision))
-
-    if suppressed:
-        lines.extend(["", f"## Prováveis falsos positivos ({len(suppressed)})"])
-        if show_false_positives:
-            for finding, decision in suppressed:
-                lines.extend(_finding_lines(finding, decision))
-        else:
-            groups = Counter((finding.analyzer.value, finding.rule) for finding, _ in suppressed)
-            lines.append("")
-            lines.extend(
-                f"- `{rule}` ({analyzer}): {count} ocorrência(s)"
-                for (analyzer, rule), count in sorted(groups.items())
-            )
+        lines.extend(f"- Resolvida: {item}" for item in changes.resolved_items)
+        lines.extend(f"- Não verificável: {item}" for item in changes.unverified_items)
+    if report.coverage:
+        lines.extend(["", "## Cobertura da revisão", ""])
+        for entry in report.coverage:
+            details = " ".join(entry.details)
+            lines.append(f"- **{entry.area} — {entry.status.label}.** {details}")
+        lines.extend(["", "Estados descrevem as verificações nativas executadas no perfil."])
+    if report.profile:
+        profile = report.profile
+        lines.extend(
+            [
+                "",
+                "## Perfil da revisão",
+                "",
+                f"- Sentinela: {profile.sentinela_version}. Classificador: {profile.classifier}.",
+                f"- Linguagens: {', '.join(profile.languages) or 'nenhuma detectada'}.",
+                f"- Analisadores: {', '.join(profile.analyzers) or 'nenhum'}.",
+                f"- Fontes externas recebidas: {', '.join(profile.sources_received) or 'nenhuma'}.",
+                (
+                    f"- Testes autorizados: {'sim' if profile.run_tests else 'não'}. "
+                    f"Auditoria de dependências autorizada: {'sim' if profile.network_audit else 'não'}."
+                ),
+            ]
+        )
+    if report.priorities:
+        lines.extend(["", "## Plano de ação"])
+        for item in report.priorities:
+            state = report.changes.states.get(item.key) if report.changes else None
+            label = {"new": " · nova", "persistent": " · persistente"}.get(state or "", "")
             lines.extend(
                 [
                     "",
-                    (
-                        "_Cada ocorrência aparece nos formatos JSON e SARIF, ou no Markdown com "
-                        "`--show-false-positives`._"
-                    ),
+                    f"### [{item.severity.value.upper()}] {item.title}{label}",
+                    f"- Área: {item.area}. Confiança: {item.confidence}.",
+                    f"- Impacto: {item.impact}",
+                    f"- Correção: {item.correction}",
+                    f"- Validação: {item.verification}",
                 ]
             )
+            for evidence in item.evidence:
+                location = evidence.file + (f":{evidence.line}" if evidence.line else "")
+                lines.append(
+                    f"- Evidência: `{location}` · `{evidence.source}` · `{evidence.rule}` · {evidence.detail}"
+                )
+    if include_findings:
+        if actionable:
+            counts = Counter(_severity(*item) for item in actionable)
+            lines.extend(["", "| Severidade | Achados |", "|---|---|"])
+            lines.extend(
+                f"| {severity.value} | {counts[severity]} |"
+                for severity in Severity
+                if counts[severity]
+            )
+        lines.extend(["", "## Achados"])
+        if not actionable:
+            incomplete = any(entry.status != CoverageStatus.VERIFIED for entry in report.coverage)
+            message = (
+                "Nenhum achado reportado nas verificações executadas. Consulte a cobertura acima."
+                if incomplete
+                else "Nenhum achado que exija ação."
+            )
+            lines.extend(["", message])
+        for finding, decision in actionable:
+            lines.extend(_finding_lines(finding, decision))
+
+        if suppressed:
+            lines.extend(["", f"## Prováveis falsos positivos ({len(suppressed)})"])
+            if show_false_positives:
+                for finding, decision in suppressed:
+                    lines.extend(_finding_lines(finding, decision))
+            else:
+                groups = Counter(
+                    (finding.analyzer.value, finding.rule) for finding, _ in suppressed
+                )
+                lines.append("")
+                lines.extend(
+                    f"- `{rule}` ({analyzer}): {count} ocorrência(s)"
+                    for (analyzer, rule), count in sorted(groups.items())
+                )
+                lines.extend(
+                    [
+                        "",
+                        (
+                            "_Cada ocorrência aparece nos formatos JSON e SARIF, ou no Markdown com "
+                            "`--show-false-positives`._"
+                        ),
+                    ]
+                )
 
     if report.suggestions:
         lines.extend(["", "## Sugestões", ""])
