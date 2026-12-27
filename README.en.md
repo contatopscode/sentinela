@@ -153,6 +153,7 @@ On the CLI, `--sarif-output FILE` writes SARIF next to the main report without r
   - `npm test`, for each `package.json` with a non-empty `scripts.test`. A package below another one that already declares the script is not run again, and a `package.json` that is unreadable, invalid, larger than `SENTINELA_MAX_FILE_BYTES` or has no such script is silently ignored. Dependencies must already be installed (Sentinela does not run `npm install`).
 
   Each failing suite is retried once to identify flaky failures, and the timeout applies per suite. Changed files with no covered lines and per-test durations exist for the pytest suite only (coverage requires `pytest-cov`); durations come from the JUnit report written by pytest (the finding points to the collected file with an opaque identifier, and durations above the timeout are discarded), never from its output text. When no suite is detected, or pytest collects no tests, the report carries a warning. Test output never goes into the report.
+
 - **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`), including unquoted forms in `.env`, YAML and INI (`KEY=value`, `key: value`) and in SQL (`PASSWORD 'value'`). The evidence of these findings is only the marker, never the line content; references and placeholders are ignored (a prefix such as `dev-` or `test-` only counts when the value is a phrase of three or more lowercase words, with no digit) and, in source code, an unquoted value only counts when it has a digit. Uses Bandit when installed. `pip-audit` and `npm audit` query advisories only when explicitly enabled.
 - **Performance:** detects nested loops as a heuristic, uses Radon for complexity, and measures test durations during an authorized QA run.
 
@@ -187,7 +188,7 @@ Model decisions can be stored in a local SQLite cache at `~/.cache/sentinela/dec
 
 ## Evaluation
 
-`eval/` contains 29 synthetic code cases (Python, TypeScript, SQL, YAML and `.env`), expected results, and an offline run using static tools and the fake classifier. In the run validated in this environment, analyzers matched all 29 expected cases (dataset precision and recall: 1.00), with zero external cost. Latency and percentiles are measured on each run by `python eval/run_eval.py`.
+`eval/` contains 59 synthetic code cases (Python, TypeScript, SQL, YAML and `.env`), expected results, and an offline run using static tools and the fake classifier. In the run validated in this environment, analyzers matched all 59 expected cases (dataset precision and recall: 1.00), with zero external cost. Latency and percentiles are measured on each run by `python eval/run_eval.py`.
 
 This small curated set validates the local workflow; it is not an independent evaluation on real-world repositories and does not measure a remote model's quality. JEV and the explainer are not included in this version: there is no adapter based on verified JEV documentation, and the explainer is optional in the plan.
 
