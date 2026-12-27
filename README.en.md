@@ -55,6 +55,12 @@ Running tests executes code from the reviewed repository. Use isolation, such as
 
 External tools receive a minimal environment (`PATH`, `HOME`, locale and temp directories): keys such as `OPENAI_API_KEY` or `GITHUB_TOKEN` are not passed to the reviewed code through environment variables. If the target's tests need a variable, allow it by name in `SENTINELA_PASSTHROUGH_ENV` (comma-separated). Proxy and certificate settings go by default only to the audit (`pip-audit` and `npm audit`); `npm test` receives them only if the variable is listed in `SENTINELA_PASSTHROUGH_ENV`. These auditors never receive `PYTHONPATH` or `PYTHONHOME`, not even through `SENTINELA_PASSTHROUGH_ENV`.
 
+### Types, lint and coverage for JavaScript and TypeScript
+
+`--check typecheck|lint|coverage` (repeatable) or `SENTINELA_CHECKS` (comma-separated) runs the `tsc`, ESLint and Vitest or Jest already installed in `node_modules`; nothing is downloaded. These commands load the project's configuration, plugins and tests, so they execute its code: take the same care as with `--run-tests`. Their output never reaches the report, only file, line, rule code and counts.
+
+The report (Markdown, JSON and SARIF) and the local UI list every detected command, including `npm test`, as passed, failed, timed out, without a result, unavailable or not enabled.
+
 ### Dependency audit
 
 `--network-audit` (the old name `--network-pip-audit` is still accepted) audits the manifests found in the repository:
@@ -103,7 +109,7 @@ EOF
 chmod +x .git/hooks/pre-push
 ```
 
-The hook runs at the repository root and analyzes the files as they are on disk, not the commits being pushed. Do not add `--run-tests` or `--network-audit`: running tests and accessing the network should not happen on an automatic trigger. Anything under `.git/` is not versioned; to version the baseline, use another path. In worktrees and submodules `.git` is a file, so another path is needed there too.
+The hook runs at the repository root and analyzes the files as they are on disk, not the commits being pushed. Do not add `--run-tests`, `--check` or `--network-audit`: running tests and accessing the network should not happen on an automatic trigger. Anything under `.git/` is not versioned; to version the baseline, use another path. In worktrees and submodules `.git` is a file, so another path is needed there too.
 
 ### GitHub Action
 
@@ -123,7 +129,7 @@ steps:
 
 With `persist-credentials: false`, the checkout token is not stored in `.git/config`, where the target's tests could read it.
 
-By default, the Action does not run target tests or query the network for advisories. Enable those options deliberately with the `run-tests` and `audit-dependencies` inputs. Do not use `pull_request_target` to run untrusted pull request code.
+By default, the Action does not run target tests or query the network for advisories. Enable those options deliberately with the `run-tests`, `checks` (for example, `typecheck,lint`) and `audit-dependencies` inputs. Install the project's dependencies first. Do not use `pull_request_target` to run untrusted pull request code.
 
 #### Code scanning (SARIF)
 
@@ -152,7 +158,7 @@ On the CLI, `--sarif-output FILE` writes SARIF next to the main report without r
   - `pytest`, when there is a `test_*.py` or `*_test.py` file, or configuration at the root (`pytest.ini`; `[tool.pytest.ini_options]` in `pyproject.toml`; `[pytest]` or `[tool:pytest]` in `setup.cfg` or `tox.ini`);
   - `npm test`, for each `package.json` with a non-empty `scripts.test`. A package below another one that already declares the script is not run again, and a `package.json` that is unreadable, invalid, larger than `SENTINELA_MAX_FILE_BYTES` or has no such script is silently ignored. Dependencies must already be installed (Sentinela does not run `npm install`).
 
-  Each failing suite is retried once to identify flaky failures, and the timeout applies per suite. Changed files with no covered lines and per-test durations exist for the pytest suite only (coverage requires `pytest-cov`); durations come from the JUnit report written by pytest (the finding points to the collected file with an opaque identifier, and durations above the timeout are discarded), never from its output text. When no suite is detected, or pytest collects no tests, the report carries a warning. Test output never goes into the report.
+  Each failing suite is retried once to identify flaky failures, and the timeout applies per suite. Per-test durations exist for the pytest suite only. Changed files with no covered lines come from pytest (requires `pytest-cov`) or, for JS/TS, from `--check coverage`; durations come from the JUnit report written by pytest (the finding points to the collected file with an opaque identifier, and durations above the timeout are discarded), never from its output text. When no suite is detected, or pytest collects no tests, the report carries a warning. Test output never goes into the report.
 
 - **Security:** detects local secret patterns with masked evidence in any text file of the repository (excluding `.d.ts`, `.d.mts`, `.d.cts` declarations and `*.min.*`), including unquoted forms in `.env`, YAML and INI (`KEY=value`, `key: value`) and in SQL (`PASSWORD 'value'`). The evidence of these findings is only the marker, never the line content; references and placeholders are ignored (a prefix such as `dev-` or `test-` only counts when the value is a phrase of three or more lowercase words, with no digit) and, in source code, an unquoted value only counts when it has a digit. Uses Bandit when installed. `pip-audit` and `npm audit` query advisories only when explicitly enabled.
 - **Performance:** detects nested loops as a heuristic, uses Radon for complexity, and measures test durations during an authorized QA run.

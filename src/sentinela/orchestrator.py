@@ -14,6 +14,7 @@ from sentinela.adapters.tools import ADAPTERS, run_adapter, tool_suggestions
 from sentinela.analyzers.base import Analyzer
 from sentinela.analyzers.commands import ToolUnavailableError, find_executable, run_command
 from sentinela.analyzers.performance import PerformanceAnalyzer
+from sentinela.analyzers.project_checks import COVERAGE_SOURCE, ProjectChecks
 from sentinela.analyzers.qa import QAAnalyzer
 from sentinela.analyzers.security import SecurityAnalyzer
 from sentinela.analyzers.typescript import (
@@ -36,7 +37,14 @@ from sentinela.guardrails import (
     cap_findings,
 )
 from sentinela.masking import mask_text
-from sentinela.models import ExecutionMetadata, Finding, Report, ReviewProfile
+from sentinela.models import (
+    CheckRun,
+    CheckStatus,
+    ExecutionMetadata,
+    Finding,
+    Report,
+    ReviewProfile,
+)
 from sentinela.request_flow import SOURCE as FLOW_SOURCE
 
 
@@ -79,7 +87,13 @@ def review(
         analyzers.append(typescript)
     findings: list[Finding] = []
 
-    if "qa" in context.enabled_analyzers and context.run_tests:
+    checks_warnings: list[str] = []
+    project_checks = ProjectChecks(warnings=checks_warnings)
+    if "qa" in context.enabled_analyzers:
+        try:
+            findings.extend(project_checks.run(context))
+        except (OSError, ValueError, RuntimeError) as exc:
+            checks_warnings.append(f"Verificações do projeto falharam: {type(exc).__name__}")
         try:
             qa_findings, durations = qa.run_with_durations(context)
             findings.extend(qa_findings)
@@ -100,8 +114,11 @@ def review(
                 tools_warnings.append(f"Analisador {futures[future]} falhou: {type(exc).__name__}")
 
     tools_warnings.extend(qa_warnings)
+    tools_warnings.extend(checks_warnings)
     tools_warnings.extend(security_warnings)
-    external_findings, external_sources = _external_findings(context, tools_warnings)
+    external_findings, external_sources, external_checks = _external_findings(
+        context, tools_warnings
+    )
     findings.extend(external_findings)
     routes = architecture
     if (
@@ -127,6 +144,7 @@ def review(
         typescript,
         security_warnings,
         qa_warnings,
+        project_checks.checks,
     )
 
     findings, limit_warning = cap_findings(findings, context.max_findings)
@@ -158,6 +176,12 @@ def review(
         suggestions=tool_suggestions(context.languages, context.enabled_tools),
         warnings=tuple(sorted(set(tools_warnings))),
         coverage=coverage,
+        checks=(
+            *qa.checks,
+            *project_checks.checks,
+            *_native_tools(context, security, performance),
+            *external_checks,
+        ),
         revision=revision,
         profile=ReviewProfile(
             sentinela_version=__version__,
@@ -169,6 +193,7 @@ def review(
             sources_received=tuple(external_sources),
             run_tests=context.run_tests,
             network_audit=context.allow_network_audit,
+            checks_requested=context.enabled_checks,
         ),
         metadata=ExecutionMetadata(
             duration_seconds=monotonic() - started,
@@ -192,6 +217,9 @@ def review(
         "qa": qa.suites_completed > 0
         and qa.suites_completed == qa.suites_detected
         and not qa_warnings,
+        "typecheck": project_checks.completed("typecheck"),
+        "lint": project_checks.completed("lint"),
+        COVERAGE_SOURCE: project_checks.completed("coverage"),
         "radon": performance.radon_completed and "performance" not in failed,
         "python-structure": "performance" in context.enabled_analyzers
         and "performance" not in failed
@@ -222,9 +250,32 @@ def review(
     )
 
 
+def _native_tools(
+    context: AnalysisContext, security: SecurityAnalyzer, performance: PerformanceAnalyzer
+) -> list[CheckRun]:
+    """Situação das ferramentas Python que os analisadores nativos chamam."""
+    if not context.python_files:
+        return []
+    checks = []
+    for analyzer, command, completed in (
+        ("security", "bandit", security.bandit_completed),
+        ("performance", "radon", performance.radon_completed),
+    ):
+        if analyzer not in context.enabled_analyzers:
+            continue
+        if completed:
+            status, detail = CheckStatus.PASSED, "Análise concluída; veja os achados."
+        elif find_executable(command) is None:
+            status, detail = CheckStatus.UNAVAILABLE, "Ferramenta não instalada."
+        else:
+            status, detail = CheckStatus.ERROR, "Não concluiu a análise. Consulte os avisos."
+        checks.append(CheckRun(kind="tool", command=command, status=status, detail=detail))
+    return checks
+
+
 def _external_findings(
     context: AnalysisContext, warnings: list[str]
-) -> tuple[list[Finding], list[str]]:
+) -> tuple[list[Finding], list[str], list[CheckRun]]:
     """Agrega SARIF de ferramentas externas e de arquivos entregues na mão.
 
     Cada fonte falha isolada: uma ferramenta ausente ou um SARIF inválido vira
@@ -232,6 +283,11 @@ def _external_findings(
     """
     findings: list[Finding] = []
     sources: list[str] = []
+    checks: list[CheckRun] = []
+
+    def record(command: str, status: CheckStatus, detail: str) -> None:
+        checks.append(CheckRun(kind="tool", command=command, status=status, detail=detail))
+
     for name in context.enabled_tools:
         adapter = ADAPTERS.get(name)
         if adapter is None:
@@ -241,8 +297,10 @@ def _external_findings(
                 f"Ferramenta {adapter.name} ignorada: o repositório não tem arquivos de "
                 f"{', '.join(adapter.languages)}."
             )
+            record(adapter.name, CheckStatus.UNAVAILABLE, "Não se aplica às linguagens do projeto.")
             continue
         if find_executable(adapter.executable) is None:
+            record(adapter.name, CheckStatus.UNAVAILABLE, "Ferramenta não instalada.")
             warnings.append(f"Ferramenta opcional ausente: {adapter.executable}")
             continue
         warnings.extend(
@@ -253,7 +311,12 @@ def _external_findings(
         try:
             findings.extend(run_adapter(adapter, context, run_command))
             sources.append(adapter.name)
-        except (OSError, ValueError, RuntimeError, TimeoutError) as exc:
+            record(adapter.name, CheckStatus.PASSED, "Análise concluída; veja os achados.")
+        except TimeoutError:
+            record(adapter.name, CheckStatus.TIMEOUT, "Passou do limite de tempo.")
+            warnings.append(f"Ferramenta {adapter.name} falhou: TimeoutError")
+        except (OSError, ValueError, RuntimeError) as exc:
+            record(adapter.name, CheckStatus.ERROR, f"Não concluiu: {type(exc).__name__}.")
             warnings.append(f"Ferramenta {adapter.name} falhou: {type(exc).__name__}")
     for path in context.sarif_inputs:
         try:
@@ -262,7 +325,7 @@ def _external_findings(
             sources.append("SARIF importado")
         except (OSError, ValueError) as exc:
             warnings.append(f"SARIF {path} não foi lido: {type(exc).__name__}")
-    return findings, sources
+    return findings, sources, checks
 
 
 def _warning_runner(

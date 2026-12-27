@@ -150,6 +150,21 @@ _GUIDANCE = {
         "Identifique o ponto de espera ou o teste lento antes de ajustar o limite.",
         "Execute a suíte autorizada com o mesmo orçamento e confirme que ela termina.",
     ),
+    "type-error": _Guidance(
+        "O compilador encontrou uso incompatível com os tipos declarados.",
+        "Rode o tsc no projeto para ler a mensagem completa e corrija a partir do primeiro erro.",
+        "Repita a verificação de tipos e os testes que cobrem o arquivo.",
+    ),
+    "lint-error": _Guidance(
+        "O arquivo descumpre regras que o próprio projeto configurou como erro.",
+        "Rode o ESLint no projeto para ler a mensagem e corrija a causa em vez de silenciar a regra.",
+        "Repita o lint no arquivo e confirme que não restam erros.",
+    ),
+    "coverage-failure": _Guidance(
+        "Sem execução concluída, a cobertura dos testes não serve de referência.",
+        "Rode o comando no projeto e corrija o teste que falha ou a meta de cobertura descumprida.",
+        "Repita a execução com cobertura e confirme que ela termina com sucesso.",
+    ),
     "coverage": _Guidance(
         "A mudança observada ficou sem linhas cobertas na medição disponível.",
         "Adicione um teste focado no comportamento alterado e no principal caso de erro.",

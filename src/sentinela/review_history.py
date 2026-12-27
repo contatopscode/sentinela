@@ -51,7 +51,9 @@ def scope_key(context: AnalysisContext, origin: str, classifier: str) -> str:
         context.timeout_seconds,
         context.passthrough_env,
     )
-    return content_fingerprint(json.dumps(profile))
+    # Só entra quando usado, para não separar o histórico de quem não usa a opção.
+    extra = (context.enabled_checks,) if context.enabled_checks else ()
+    return content_fingerprint(json.dumps(profile + extra))
 
 
 def snapshot(report: Report, scope: str) -> ReviewSnapshot:
