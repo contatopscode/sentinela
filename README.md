@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml/badge.svg)](https://github.com/contatopscode/sentinela/actions/workflows/ci.yml) [![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)](LICENSE) ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
 
-O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript faz a varredura de segredos, aplica regras estruturais sem executar o código (eval, comandos de shell e SQL montados por interpolação, TLS desativado, CORS irrestrito, HTML sem sanitização, catch vazio, `await` em laço e complexidade acima de 15), sem rastrear o fluxo dos dados, e, com autorização explícita, roda o script `test` do `package.json` e audita as dependências. Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
+O Sentinela revisa projetos Python com verificações determinísticas de QA, segurança e performance. Em projetos JavaScript e TypeScript faz a varredura de segredos, aplica regras estruturais sem executar o código (eval, comandos de shell e SQL montados por interpolação, TLS desativado, CORS irrestrito, HTML sem sanitização, catch vazio, `await` em laço e complexidade acima de 15) e, em rotas Fastify, segue a entrada da requisição entre arquivos até SQL, comandos, `eval` e HTML e procura controles de acesso. Com autorização explícita, roda o script `test` do `package.json` e audita as dependências. Escopo, limites e exemplos estão em [docs/regras-js-ts.md](docs/regras-js-ts.md). Um classificador opcional só prioriza achados produzidos por essas ferramentas; o modo `fake` é o padrão e funciona sem chave ou acesso a provedor de modelos.
 
 ## Instalação
 
@@ -153,6 +153,7 @@ Na CLI, `--sarif-output ARQUIVO` grava o SARIF junto com o relatório principal,
   - `npm test`, para cada `package.json` com `scripts.test` preenchido. Pacote abaixo de outro que já declara o script não roda de novo, e `package.json` ilegível, inválido, acima de `SENTINELA_MAX_FILE_BYTES` ou sem o script é ignorado sem aviso. As dependências precisam estar instaladas antes (o Sentinela não roda `npm install`).
 
   Cada suíte que falha é repetida uma vez para identificar falha instável, e o timeout vale por suíte. Arquivos alterados sem linhas cobertas e duração por teste existem só na suíte pytest (cobertura requer `pytest-cov`); as durações vêm do relatório JUnit gerado pelo pytest (o achado aponta para o arquivo coletado, com identificador opaco, e durações acima do tempo limite são descartadas), não do texto de saída. Sem suíte detectada, ou quando o pytest não coleta nenhum teste, o relatório traz um aviso. A saída dos testes não entra no relatório.
+
 - **Segurança:** detecta padrões locais de segredos com evidência mascarada em qualquer arquivo de texto do repositório (sem declarações `.d.ts`, `.d.mts`, `.d.cts` nem `*.min.*`), incluindo formas sem aspas de `.env`, YAML e INI (`CHAVE=valor`, `chave: valor`) e de SQL (`PASSWORD 'valor'`). A evidência desses achados é só o marcador, sem o conteúdo da linha; referências e placeholders são ignorados (prefixo como `dev-` ou `test-` só conta quando o valor é uma frase de três ou mais palavras minúsculas, sem número) e, em código-fonte, valor sem aspas só conta se tiver número. Usa Bandit se instalado. `pip-audit` e `npm audit` consultam advisories apenas quando explicitamente autorizados.
 - **Performance:** detecta laços aninhados como heurística, usa Radon para complexidade e mede duração de testes durante a execução QA autorizada.
 
@@ -216,7 +217,7 @@ As decisões do modelo podem ser guardadas em cache SQLite local em `~/.cache/se
 
 ## Avaliação
 
-`eval/` contém 29 casos sintéticos de código (Python, TypeScript, SQL, YAML e `.env`), um gabarito e uma execução offline com ferramentas estáticas e o classificador fake. Na execução validada neste ambiente, os analisadores encontraram os resultados esperados nos 29 casos (precisão e cobertura do conjunto: 1,00), com custo externo zero. Latência e percentis são medidos a cada execução por `python eval/run_eval.py`.
+`eval/` contém 59 casos sintéticos de código (Python, TypeScript, SQL, YAML e `.env`), um gabarito e uma execução offline com ferramentas estáticas e o classificador fake. Na execução validada neste ambiente, os analisadores encontraram os resultados esperados nos 59 casos (precisão e cobertura do conjunto: 1,00), com custo externo zero. Latência e percentis são medidos a cada execução por `python eval/run_eval.py`.
 
 O conjunto é pequeno e criado para validar o fluxo local; não representa uma avaliação independente de desempenho em repositórios reais nem mede qualidade de um modelo remoto. O JEV e o explicador ficaram fora desta versão: não há adaptador baseado em documentação verificada para o JEV, e o explicador é opcional no plano.
 
@@ -250,8 +251,8 @@ Para adicionar uma pasta só à sessão atual, passe o caminho ao iniciar, por e
 `python -m sentinela.local_ui . --exclude fixtures`.
 
 A seção **Arquitetura** mapeia rotas Fastify em JavaScript/TypeScript, com seletor de módulo e
-rota, locais de registro e declaração, importações relativas resolvidas e sinais de validação no
-handler. Ela informa arquivos parcialmente analisados. Caminhos exibidos junto às rotas são os
+rota, locais de registro e declaração, importações relativas resolvidas, sinais de validação,
+controle de acesso, destino do corpo e o caminho da entrada até operações sensíveis. Ela informa arquivos parcialmente analisados. Caminhos exibidos junto às rotas são os
 declarados no código, sem inferir a composição de prefixos. A ausência de um sinal local pede
 verificação de validações delegadas ou herdadas.
 

@@ -43,6 +43,7 @@ def test_fastify_pilot_maps_registration_routes_contract_and_imports(tmp_path: P
     first, second = module.routes
     assert first.path == "/orders"
     assert first.body_usage == Location("orders.ts", 6)
+    assert first.body_destinations == ((Location("orders.ts", 6), "service.ts"),)
     assert first.validation_call is None
     assert not first.input_schema
     assert second.methods == ("PUT", "PATCH")

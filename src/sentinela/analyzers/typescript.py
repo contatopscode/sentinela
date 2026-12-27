@@ -7,10 +7,18 @@ from collections.abc import Iterator
 
 from tree_sitter import Node
 
-from sentinela.architecture_review import node_text, parse_file, script_parsers, walk
 from sentinela.collector import AnalysisContext
 from sentinela.fingerprint import content_fingerprint
 from sentinela.models import Analyzer, Finding, Severity
+from sentinela.script_syntax import (
+    FUNCTIONS,
+    TEST_PATH,
+    arguments,
+    node_text,
+    parse_file,
+    script_parsers,
+    walk,
+)
 
 SECURITY_SOURCE = "typescript"
 STRUCTURE_SOURCE = "typescript-structure"
@@ -18,14 +26,6 @@ STRUCTURE_SOURCE = "typescript-structure"
 # comuns em TS e inflariam o relatório no limite usado para Python.
 _MAX_COMPLEXITY = 15
 
-_FUNCTIONS = {
-    "arrow_function",
-    "function_expression",
-    "function_declaration",
-    "generator_function",
-    "generator_function_declaration",
-    "method_definition",
-}
 _LOOPS = {"for_statement", "for_in_statement", "while_statement", "do_statement"}
 _DECISIONS = _LOOPS | {"if_statement", "switch_case", "catch_clause", "ternary_expression"}
 _SQL = re.compile(
@@ -33,8 +33,7 @@ _SQL = re.compile(
     re.IGNORECASE,
 )
 _SQL_METHODS = {"query", "execute", "raw", "unsafe", "$queryRawUnsafe", "$executeRawUnsafe"}
-_SANITIZER = re.compile(r"sanitize|escape|purify", re.IGNORECASE)
-_TEST_PATH = re.compile(r"(^|/)(tests?|__tests__|e2e|tests-e2e)/|\.(test|spec|e2e)\.[cm]?[jt]sx?$")
+_SANITIZERS = {"DOMPurify.sanitize"}
 
 
 def _is_dynamic(node: Node | None) -> bool:
@@ -62,13 +61,6 @@ def _is_dynamic(node: Node | None) -> bool:
             for side in sides
         )
     return False
-
-
-def _arguments(call: Node) -> list[Node]:
-    arguments = call.child_by_field_name("arguments")
-    if arguments is None or arguments.type != "arguments":
-        return []
-    return [child for child in arguments.named_children if child.type != "comment"]
 
 
 def _shell_names(root: Node) -> tuple[set[str], set[str]]:
@@ -108,7 +100,7 @@ def _sanitized(node: Node) -> bool:
     if node.type == "string":
         return True
     if node.type == "call_expression":
-        return bool(_SANITIZER.search(node_text(node.child_by_field_name("function"))))
+        return node_text(node.child_by_field_name("function")) in _SANITIZERS
     if node.type == "template_string":
         return all(
             all(_sanitized(part) for part in child.named_children)
@@ -125,7 +117,7 @@ def _security_hit(
     if (
         node.type == "new_expression"
         and node_text(node.child_by_field_name("constructor")) == "Function"
-        and any(item.type != "string" for item in _arguments(node))
+        and any(item.type != "string" for item in arguments(node))
     ):
         return (
             "dynamic-eval",
@@ -135,10 +127,10 @@ def _security_hit(
         )
     if node.type == "call_expression":
         function = node.child_by_field_name("function")
-        arguments = _arguments(node)
-        if function is None or not arguments:
+        args = arguments(node)
+        if function is None or not args:
             return None
-        first = arguments[0]
+        first = args[0]
         if function.type == "identifier":
             if node_text(function) == "eval" and first.type != "string":
                 return (
@@ -173,8 +165,8 @@ def _security_hit(
                 )
     if node.type == "call_expression":
         function = node.child_by_field_name("function")
-        arguments = _arguments(node)
-        if node_text(function) == "sql.raw" and arguments and _is_dynamic(arguments[0]):
+        args = arguments(node)
+        if node_text(function) == "sql.raw" and args and _is_dynamic(args[0]):
             return (
                 "sql-raw-interpolation",
                 "SQL bruto com valor interpolado",
@@ -183,6 +175,22 @@ def _security_hit(
             )
     if node.type == "pair":
         key = node_text(node.child_by_field_name("key")).strip("'\"")
+        value = node.child_by_field_name("value")
+        if (
+            key == "algorithms"
+            and value is not None
+            and value.type == "array"
+            and any(
+                child.type == "string" and node_text(child).strip("'\"") == "none"
+                for child in value.named_children
+            )
+        ):
+            return (
+                "jwt-unsigned-algorithm",
+                "Algoritmo sem assinatura permitido",
+                Severity.HIGH,
+                "Lista algorithms inclui none; confirme se o objeto configura validação JWT.",
+            )
         if key == "rejectUnauthorized" and node_text(node.child_by_field_name("value")) == "false":
             return (
                 "tls-verification-disabled",
@@ -192,6 +200,13 @@ def _security_hit(
             )
     if node.type == "object":
         options = _pairs(node)
+        if options.get("algorithm") == "none":
+            return (
+                "jwt-unsigned-algorithm",
+                "Algoritmo sem assinatura configurado",
+                Severity.HIGH,
+                "Opção algorithm definida como none; confirme se o objeto configura tokens JWT.",
+            )
         if options.get("credentials") == "true" and options.get("origin") in {"true", "*"}:
             return (
                 "cors-any-origin",
@@ -244,7 +259,7 @@ def _own_nodes(function: Node) -> Iterator[Node]:
     while pending:
         node = pending.pop()
         yield node
-        if node.type not in _FUNCTIONS:
+        if node.type not in FUNCTIONS:
             pending.extend(node.named_children)
 
 
@@ -270,7 +285,7 @@ def _awaits_in_loop(node: Node) -> bool:
     if node.type != "await_expression":
         return False
     child, parent = node, node.parent
-    while parent is not None and parent.type not in _FUNCTIONS:
+    while parent is not None and parent.type not in FUNCTIONS:
         if parent.type in _LOOPS and child == parent.child_by_field_name("body"):
             # `for await` consome um iterador assíncrono em ordem, por definição.
             return not any(item.type == "await" for item in parent.children)
@@ -303,7 +318,7 @@ class TypeScriptAnalyzer:
 
     def _file(self, root: Node, file: str, enabled: set[str]) -> Iterator[Finding]:
         shell = _shell_names(root)
-        production = not _TEST_PATH.search(file)
+        production = not TEST_PATH.search(file)
 
         def finding(
             node: Node,
@@ -353,7 +368,7 @@ class TypeScriptAnalyzer:
                 continue
             if _awaits_in_loop(node):
                 awaits.append(node)
-            if node.type in _FUNCTIONS and (score := _complexity(node)) > _MAX_COMPLEXITY:
+            if node.type in FUNCTIONS and (score := _complexity(node)) > _MAX_COMPLEXITY:
                 name = _function_name(node)
                 yield finding(
                     node,
