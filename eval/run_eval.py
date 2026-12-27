@@ -12,8 +12,11 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 from sentinela.analyzers.performance import PerformanceAnalyzer
 from sentinela.analyzers.security import SecurityAnalyzer
+from sentinela.analyzers.typescript import TypeScriptAnalyzer
+from sentinela.architecture_review import review_architecture, route_flow_findings
 from sentinela.classify.fake import FakeClassifier
 from sentinela.collector import collect_context
+from sentinela.diagnosis import architecture_priorities
 
 
 def main() -> int:
@@ -28,10 +31,17 @@ def main() -> int:
         case_root = ROOT / "cases" / case["id"]
         context = collect_context(case_root, enabled_analyzers=("security", "performance"))
         started = monotonic()
-        findings = SecurityAnalyzer().run(context) + PerformanceAnalyzer().run(context)
+        routes = review_architecture(context)
+        findings = [
+            *SecurityAnalyzer().run(context),
+            *PerformanceAnalyzer().run(context),
+            *TypeScriptAnalyzer().run(context),
+            *route_flow_findings(routes),
+        ]
+        advice = {item.evidence[0].rule for item in architecture_priorities(routes)}
         latencies.append(monotonic() - started)
         expected_rules = set(case["expected_rules"])
-        actual_rules = {finding.rule for finding in findings}
+        actual_rules = {finding.rule for finding in findings} | advice
         exact_cases += actual_rules == expected_rules
         if actual_rules != expected_rules:
             mismatches.append(

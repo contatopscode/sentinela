@@ -57,3 +57,63 @@ cases:
     expected_rules: [sql-credential]
   - id: safe-config
     expected_rules: []
+  - id: ts-dynamic-eval-positive
+    expected_rules: [dynamic-eval]
+  - id: ts-dynamic-eval-negative
+    expected_rules: []
+  - id: ts-shell-injection-positive
+    expected_rules: [shell-injection]
+  - id: ts-shell-injection-negative
+    expected_rules: []
+  - id: ts-sql-interpolation-positive
+    expected_rules: [sql-interpolation]
+  - id: ts-sql-interpolation-negative
+    expected_rules: []
+  - id: ts-sql-raw-interpolation-positive
+    expected_rules: [sql-raw-interpolation]
+  - id: ts-sql-raw-interpolation-negative
+    expected_rules: []
+  - id: ts-tls-verification-disabled-positive
+    expected_rules: [tls-verification-disabled]
+  - id: ts-tls-verification-disabled-negative
+    expected_rules: []
+  - id: ts-cors-any-origin-positive
+    expected_rules: [cors-any-origin]
+  - id: ts-cors-any-origin-negative
+    expected_rules: []
+  - id: ts-unsafe-html-positive
+    expected_rules: [unsafe-html]
+  - id: ts-unsafe-html-negative
+    expected_rules: []
+  - id: ts-request-to-sql-positive
+    expected_rules: [request-to-sql]
+  - id: ts-request-to-sql-negative
+    expected_rules: []
+  - id: ts-request-to-shell-positive
+    expected_rules: [request-to-shell]
+  - id: ts-request-to-shell-negative
+    expected_rules: []
+  - id: ts-request-to-eval-positive
+    expected_rules: [request-to-eval, dynamic-eval]
+  - id: ts-request-to-eval-negative
+    expected_rules: []
+  - id: ts-request-to-html-positive
+    expected_rules: [request-to-html]
+  - id: ts-request-to-html-negative
+    expected_rules: []
+  - id: ts-fastify-missing-access-control-positive
+    expected_rules: [fastify-missing-access-control]
+  - id: ts-fastify-missing-access-control-negative
+    expected_rules: []
+  - id: ts-fastify-object-access-positive
+    expected_rules: [fastify-object-access]
+  - id: ts-fastify-object-access-negative
+    expected_rules: []
+  - id: ts-fastify-body-contract-positive
+    expected_rules: [fastify-body-contract]
+  - id: ts-fastify-body-contract-negative
+    expected_rules: []
+  - id: ts-jwt-unsigned-algorithm-positive
+    expected_rules: [jwt-unsigned-algorithm]
+  - id: ts-jwt-unsigned-algorithm-negative
+    expected_rules: []
