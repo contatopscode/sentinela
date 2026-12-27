@@ -175,7 +175,7 @@ def test_external_evidence_is_prioritized_without_certainty(monkeypatch, tmp_pat
         raw_severity=Severity.HIGH,
     )
     monkeypatch.setattr(
-        "sentinela.orchestrator._external_findings", lambda *_: ([finding], ["SARIF importado"])
+        "sentinela.orchestrator._external_findings", lambda *_: ([finding], ["SARIF importado"], [])
     )
     report = review(collect_context(tmp_path))
     (priority,) = report.priorities

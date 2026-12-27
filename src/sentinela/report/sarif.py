@@ -118,6 +118,8 @@ def render(report: Report) -> str:
     properties: dict[str, object] = {}
     if report.coverage:
         properties["coverage"] = [entry.model_dump(mode="json") for entry in report.coverage]
+    if report.checks:
+        properties["checks"] = [item.model_dump(mode="json") for item in report.checks]
     if report.priorities:
         properties["priorities"] = [item.model_dump(mode="json") for item in report.priorities]
     if report.changes:

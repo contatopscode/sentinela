@@ -8,7 +8,7 @@ from pathlib import Path
 
 from sentinela import __version__
 from sentinela.classify.router import build_classifier
-from sentinela.collector import collect_context
+from sentinela.collector import CHECKS, collect_context
 from sentinela.config import load_settings
 from sentinela.gate import (
     BaselineKey,
@@ -63,6 +63,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="NOME",
         help="Roda uma ferramenta externa que emite SARIF (semgrep, trivy, ruff); repetível",
+    )
+    review.add_argument(
+        "--check",
+        action="append",
+        default=[],
+        choices=CHECKS,
+        help="Autoriza uma verificação JS/TS com a ferramenta instalada no projeto: tipos "
+        "(tsc), lint (ESLint) ou cobertura (Vitest, Jest); executa código do projeto; repetível",
     )
     review.add_argument(
         "--sarif-input",
@@ -129,6 +137,7 @@ def main(argv: list[str] | None = None) -> int:
                 allow_network_audit=args.network_audit,
                 enabled_analyzers=settings.analyzers,
                 enabled_tools=settings.tools + tuple(args.tool),
+                enabled_checks=tuple(sorted({*settings.checks, *args.check})),
                 sarif_inputs=settings.sarif_inputs + tuple(args.sarif_input),
                 max_file_bytes=settings.max_file_bytes,
                 max_findings=settings.max_findings,

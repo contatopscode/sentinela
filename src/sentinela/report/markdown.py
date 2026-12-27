@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from sentinela.masking import mask_text
 from sentinela.models import CoverageStatus, Decision, Finding, Report, Severity
 
 _ORDER = {severity: index for index, severity in enumerate(Severity)}
@@ -52,6 +53,14 @@ def render(
             details = " ".join(entry.details)
             lines.append(f"- **{entry.area} — {entry.status.label}.** {details}")
         lines.extend(["", "Estados descrevem as verificações nativas executadas no perfil."])
+    if report.checks:
+        lines.extend(["", "## Comandos da revisão", ""])
+        lines.extend(["| Comando | Origem | Situação | Detalhe |", "|---|---|---|---|"])
+        lines.extend(
+            f"| {_cell(item.command)} | {_cell(item.file) or '—'} | {item.status.label} "
+            f"| {_cell(item.detail)} |"
+            for item in report.checks
+        )
     if report.profile:
         profile = report.profile
         lines.extend(
@@ -147,6 +156,10 @@ def render(
         return output
     marker = "\n\n_[Relatório truncado pelo limite configurado.]_\n"
     return output[: max(0, max_chars - len(marker))] + marker
+
+
+def _cell(text: str) -> str:
+    return mask_text(text).replace("|", "\\|").replace("\n", " ")
 
 
 def _severity(finding: Finding, decision: Decision | None) -> Severity:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 
 from sentinela.analyzers.performance import PerformanceAnalyzer
 from sentinela.analyzers.qa import QAAnalyzer
@@ -11,7 +12,7 @@ from sentinela.analyzers.typescript import TypeScriptAnalyzer
 from sentinela.architecture_review import ArchitectureReview
 from sentinela.collector import AnalysisContext
 from sentinela.guardrails import AVISO_ARQUIVO_OMITIDO, AVISO_DIRETORIO_OMITIDO
-from sentinela.models import CoverageEntry, CoverageStatus
+from sentinela.models import CheckRun, CheckStatus, CoverageEntry, CoverageStatus
 from sentinela.route_access import AccessState
 
 _VERIFIED = CoverageStatus.VERIFIED
@@ -33,11 +34,12 @@ def build_coverage(
     typescript: TypeScriptAnalyzer,
     security_warnings: list[str],
     qa_warnings: list[str],
+    checks: Sequence[CheckRun] = (),
 ) -> tuple[CoverageEntry, ...]:
     return (
         _security(context, security, typescript, routes, security_warnings),
         _dependencies(context, security),
-        _quality(context, qa, typescript, qa_warnings),
+        _with_checks(_quality(context, qa, typescript, qa_warnings), checks),
         _architecture(architecture),
         _performance(context, performance, typescript),
     )
@@ -154,6 +156,25 @@ def _quality(
     partial = count < total or bool(warnings) or bool(context.package_json_files)
     status = (_PARTIAL if partial else _VERIFIED) if count else _NOT_VERIFIED
     return _entry(area, status, *details)
+
+
+def _with_checks(entry: CoverageEntry, checks: Sequence[CheckRun]) -> CoverageEntry:
+    """Acrescenta tipos, lint e cobertura JS/TS, sem elevar a situação a verificada."""
+    requested = [check for check in checks if check.status is not CheckStatus.DISABLED]
+    if not requested:
+        return entry
+    details = []
+    for kind, label in (("typecheck", "Tipos"), ("lint", "Lint"), ("coverage", "Cobertura JS/TS")):
+        states = [check.status for check in requested if check.kind == kind]
+        if states:
+            done = sum(state in {CheckStatus.PASSED, CheckStatus.FAILED} for state in states)
+            details.append(f"{label}: {done} de {len(states)} verificação(ões) com resultado.")
+    finished = any(check.status in {CheckStatus.PASSED, CheckStatus.FAILED} for check in requested)
+    complete = all(check.status in {CheckStatus.PASSED, CheckStatus.FAILED} for check in requested)
+    status = entry.status
+    if (status is _NOT_VERIFIED and finished) or (status is _VERIFIED and not complete):
+        status = _PARTIAL
+    return entry.model_copy(update={"status": status, "details": (*entry.details, *details)})
 
 
 def _architecture(result: ArchitectureReview | None) -> CoverageEntry:
