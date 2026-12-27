@@ -62,10 +62,25 @@ def test_ignores_legitimate_lookalike(tmp_path: Path, source: str) -> None:
 def test_jsx_html_requires_sanitizer(tmp_path: Path) -> None:
     source = (
         "export const A = () => <div dangerouslySetInnerHTML={{__html: body}} />;\n"
-        "export const B = () => <div dangerouslySetInnerHTML={{__html: sanitize(body)}} />;\n"
+        "export const B = () => <div dangerouslySetInnerHTML={{__html: DOMPurify.sanitize(body)}} />;\n"
     )
 
     assert rules(tmp_path, source, "view.tsx") == ["unsafe-html"]
+
+
+def test_sanitizer_name_alone_is_not_evidence_of_sanitization(tmp_path: Path) -> None:
+    assert rules(tmp_path, "el.innerHTML = sanitizeButReturnInput(value);") == ["unsafe-html"]
+
+
+def test_unsigned_algorithm_option_requires_review(tmp_path: Path) -> None:
+    assert rules(tmp_path, "jwt.sign(payload, key, {algorithm: 'none'});") == [
+        "jwt-unsigned-algorithm"
+    ]
+    assert rules(tmp_path, "jwt.sign(payload, key, {algorithm: 'RS256'});") == []
+    assert rules(tmp_path, "jwt.verify(token, key, {algorithms: ['none', 'RS256']});") == [
+        "jwt-unsigned-algorithm"
+    ]
+    assert rules(tmp_path, "jwt.verify(token, key, {algorithms: ['RS256']});") == []
 
 
 def test_measures_complexity_per_function(tmp_path: Path) -> None:
