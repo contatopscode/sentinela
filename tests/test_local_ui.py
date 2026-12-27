@@ -26,6 +26,16 @@ def test_page_has_the_place_where_the_server_writes_the_configuration() -> None:
     assert page.count(f"const config = {local_ui.CONFIG_MARKER};") == 1
 
 
+@pytest.fixture(autouse=True)
+def _no_name_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Com DNS lento, descobrir o nome da máquina atrasaria a abertura da porta."""
+
+    def lookup(name: str = "") -> str:
+        raise AssertionError("a interface local não deve consultar o DNS")
+
+    monkeypatch.setattr(socket, "getfqdn", lookup)
+
+
 @pytest.fixture
 def server(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, Any], Post]:
     project = tmp_path / "project"

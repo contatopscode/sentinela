@@ -12,6 +12,7 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from pathlib import Path
+from socketserver import TCPServer
 from threading import Lock
 from typing import Literal
 
@@ -35,6 +36,14 @@ _HOST = "127.0.0.1"
 
 
 CONFIG_MARKER = "/* configuração local */ null"
+
+
+class _LocalServer(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """Abre a porta sem consultar o DNS, que pode levar dezenas de segundos."""
+        TCPServer.server_bind(self)
+        self.server_name = _HOST
+        self.server_port = self.server_address[1]
 
 
 class BranchRequest(BaseModel):
@@ -325,7 +334,7 @@ def main() -> None:
                 },
             )
 
-    with ThreadingHTTPServer((_HOST, args.port), Handler) as server:
+    with _LocalServer((_HOST, args.port), Handler) as server:
         authority = f"{_HOST}:{server.server_port}"
         print(f"Interface local em http://{authority}", flush=True)
         try:
