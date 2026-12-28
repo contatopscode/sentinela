@@ -84,10 +84,11 @@ def test_run_command_hides_pythonpath_from_auditor(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
-    monkeypatch.setattr(
-        "sentinela.analyzers.commands.find_executable", lambda _name: sys.executable
+    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda *_: sys.executable)
+    (tmp_path / "projeto").mkdir()
+    context = AnalysisContext(
+        root=tmp_path / "projeto", python_files=(), passthrough_env=("PYTHONPATH",)
     )
-    context = AnalysisContext(root=tmp_path, python_files=(), passthrough_env=("PYTHONPATH",))
 
     assert "PYTHONPATH" not in _child_env("pip-audit", context)
     assert _child_env("pytest", context)["PYTHONPATH"] == str(tmp_path)
@@ -112,9 +113,7 @@ def test_run_command_passes_proxy_only_to_pip_audit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
-    monkeypatch.setattr(
-        "sentinela.analyzers.commands.find_executable", lambda _name: sys.executable
-    )
+    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda *_: sys.executable)
     context = AnalysisContext(root=tmp_path, python_files=())
 
     assert _child_env("pip-audit", context)["HTTPS_PROXY"] == "http://proxy.invalid:3128"

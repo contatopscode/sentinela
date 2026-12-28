@@ -380,7 +380,7 @@ def test_audit_without_manifests_warns(tmp_path: Path) -> None:
 def test_missing_auditor_reaches_report_without_affecting_other_analyzers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda _name: None)
+    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda *_: None)
     _write(tmp_path, "requirements.txt", "pyyaml==5.3.1\n")
     _write(tmp_path, "app.py", 'TOKEN = "' + "ghp_" + "A" * 36 + '"\n')
     offline = review(collect_context(tmp_path, enabled_analyzers=("security",)))

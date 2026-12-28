@@ -199,7 +199,7 @@ def test_unknown_tool_is_rejected(tmp_path: Path) -> None:
 
 
 def test_missing_tool_becomes_a_warning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda name: None)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda *_: None)
 
     report = review(_context(tmp_path, enabled_tools=("semgrep",)))
 
@@ -280,7 +280,7 @@ def test_trivy_does_not_rely_on_escapes_on_windows(monkeypatch: pytest.MonkeyPat
 def test_unforwarded_exclusion_warns_and_still_filters(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, entry: str
 ) -> None:
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool, *_: tool)
     sarif = _sarif().replace("src/app.ts", f"{entry}/app.ts")
     monkeypatch.setattr(
         "sentinela.orchestrator.run_command", lambda command, context: (0, sarif, "")
@@ -306,7 +306,7 @@ def test_simple_exclusions_do_not_warn(
         calls.append(command)
         return 0, _sarif(), ""
 
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool, *_: tool)
     monkeypatch.setattr("sentinela.orchestrator.run_command", runner)
     excludes = (*DEFAULT_EXCLUDES, "docs", "utils/legado")
 
@@ -336,7 +336,7 @@ def test_run_adapter_passes_and_enforces_the_exclusions(tmp_path: Path) -> None:
 def test_undocumented_exit_code_discards_valid_sarif(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, code: int
 ) -> None:
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool, *_: tool)
     monkeypatch.setattr(
         "sentinela.orchestrator.run_command", lambda command, context: (code, _sarif(), "falha")
     )
@@ -364,7 +364,7 @@ def test_enabled_scoped_tool_runs(
         calls.append(command)
         return 0, _sarif("F401"), ""
 
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool, *_: tool)
     monkeypatch.setattr("sentinela.orchestrator.run_command", runner)
 
     report = review(_context(tmp_path, languages=languages, enabled_tools=("ruff",)))
@@ -381,7 +381,7 @@ def test_tool_for_another_language_is_skipped_with_a_warning(
     def runner(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
         pytest.fail("a ferramenta não deveria rodar")
 
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool: tool)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda tool, *_: tool)
     monkeypatch.setattr("sentinela.orchestrator.run_command", runner)
 
     report = review(

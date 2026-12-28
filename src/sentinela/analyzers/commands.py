@@ -104,17 +104,109 @@ def child_environment(
     return environment
 
 
-def find_executable(name: str) -> str | None:
-    """Procura no PATH e ao lado do interpretador Python ativo."""
-    found = shutil.which(name)
-    if found is not None:
-        return found
-    sibling = Path(sys.executable).parent / name
-    return str(sibling) if sibling.is_file() else None
+def untrusted_root(context: AnalysisContext) -> Path | None:
+    """Diretório cujos programas não podem rodar: o projeto, sem autorização de execução."""
+    if context.run_tests or context.enabled_checks:
+        return None
+    return context.project_root or context.root
+
+
+def safe_search_path(value: str, untrusted: Path | None) -> list[str]:
+    """Entradas de PATH ou PYTHONPATH que não apontam para dentro do projeto analisado.
+
+    Entrada relativa (como `.`) é resolvida a partir do projeto, que é o diretório de
+    trabalho das ferramentas, e por isso é sempre descartada quando ele não é confiável.
+    O ambiente do próprio Sentinela continua valendo, mesmo instalado dentro do projeto.
+    """
+    entries = [entry for entry in value.split(os.pathsep) if entry]
+    if untrusted is None:
+        return entries
+    root = untrusted.resolve()
+    own = Path(sys.executable).parent
+    safe = []
+    for entry in entries:
+        directory = Path(entry)
+        if not directory.is_absolute():
+            continue
+        if directory != own and directory.resolve().is_relative_to(root):
+            continue
+        safe.append(entry)
+    return safe
+
+
+# Dizem a um processo de onde carregar programas, módulos e bibliotecas.
+_LOAD_PATHS = (
+    "PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "PYENV_ROOT",
+    "VIRTUAL_ENV",
+    "CONDA_PREFIX",
+)
+# Deles o Python deriva os pacotes do usuário, carregados na inicialização.
+_USER_HOMES = ("HOME", "USERPROFILE", "APPDATA", "PYTHONUSERBASE")
+
+
+def restrict_environment(environment: dict[str, str], untrusted: Path | None) -> None:
+    """Retira do ambiente de um processo o que o faria carregar código do projeto."""
+    if untrusted is None:
+        return
+    for name in _LOAD_PATHS:
+        if name not in environment:
+            continue
+        if safe := safe_search_path(environment[name], untrusted):
+            environment[name] = os.pathsep.join(safe)
+        else:
+            del environment[name]
+    for name in _USER_HOMES:
+        value = environment.get(name)
+        if value and safe_search_path(value, untrusted) != [value]:
+            environment["PYTHONNOUSERSITE"] = "1"
+
+
+def find_executable(
+    name: str, untrusted: Path | None = None, base: Path | None = None
+) -> str | None:
+    """Procura no PATH e ao lado do interpretador Python ativo.
+
+    O diretório atual só é consultado se estiver no PATH e não houver raiz a proteger
+    (no Windows, `shutil.which` o incluiria sempre). Entrada relativa parte de `base`.
+    """
+    own = Path(sys.executable).parent
+    directories = safe_search_path(os.environ.get("PATH", os.defpath), untrusted)
+    for entry in (*directories, str(own)):
+        directory = (base or Path.cwd()) / entry
+        for candidate in _candidates(name):
+            found = shutil.which(os.path.join(directory, candidate))
+            if found and not (directory != own and _links_into(found, untrusted)):
+                return found
+    return None
+
+
+def _links_into(executable: str, untrusted: Path | None) -> bool:
+    """Um link fora do projeto pode apontar para um programa de dentro dele."""
+    return untrusted is not None and Path(executable).resolve().is_relative_to(untrusted.resolve())
+
+
+def _candidates(name: str) -> list[str]:
+    """Nomes a testar: no Windows o Python 3.11 não aplica o PATHEXT a um caminho."""
+    if sys.platform != "win32":
+        return [name]
+    suffixes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep)
+    named = [name] if Path(name).suffix else []
+    return named + [name + suffix for suffix in suffixes if suffix]
 
 
 def run_command(command: list[str], context: AnalysisContext) -> tuple[int, str, str]:
-    executable = find_executable(command[0])
+    untrusted = untrusted_root(context)
+    # Caminho absoluto já foi escolhido por quem chamou (ferramenta do projeto autorizada).
+    executable = (
+        command[0]
+        if Path(command[0]).is_absolute()
+        else find_executable(command[0], untrusted, context.root)
+    )
     if executable is None:
         raise ToolUnavailableError(command[0])
     argv = [executable, *command[1:]]
@@ -125,6 +217,7 @@ def run_command(command: list[str], context: AnalysisContext) -> tuple[int, str,
     project_script = installed or command[:2] == ["npm", "test"]
     tool = "npm-test" if project_script else command[0]
     environment = child_environment(tool, context.passthrough_env)
+    restrict_environment(environment, untrusted)
     if installed:
         # Evita modo interativo e gravação de snapshots novos no projeto.
         environment["CI"] = "true"

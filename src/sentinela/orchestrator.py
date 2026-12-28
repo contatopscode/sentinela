@@ -12,7 +12,12 @@ from sentinela import __version__
 from sentinela.adapters.sarif import parse
 from sentinela.adapters.tools import ADAPTERS, run_adapter, tool_suggestions
 from sentinela.analyzers.base import Analyzer
-from sentinela.analyzers.commands import ToolUnavailableError, find_executable, run_command
+from sentinela.analyzers.commands import (
+    ToolUnavailableError,
+    find_executable,
+    run_command,
+    untrusted_root,
+)
 from sentinela.analyzers.performance import PerformanceAnalyzer
 from sentinela.analyzers.project_checks import COVERAGE_SOURCE, ProjectChecks
 from sentinela.analyzers.qa import QAAnalyzer
@@ -80,8 +85,14 @@ def review(
         # O QA avisa sobre as próprias ferramentas, só quando há suíte para rodar.
         commands = {"security": ("bandit",), "performance": ("radon",)}
         for executable in commands.get(name, ()):
-            if context.python_files and find_executable(executable) is None:
-                tools_warnings.append(f"Ferramenta opcional ausente: {executable}")
+            if (
+                context.python_files
+                and find_executable(executable, untrusted_root(context), context.root) is None
+            ):
+                tools_warnings.append(
+                    f"Ferramenta opcional ausente: {executable}. "
+                    + _how_to_get(executable, 'Instale o extra "analysis" do Sentinela.')
+                )
     typescript = TypeScriptAnalyzer()
     if context.script_files and set(context.enabled_analyzers) & set(factories):
         analyzers.append(typescript)
@@ -265,12 +276,22 @@ def _native_tools(
             continue
         if completed:
             status, detail = CheckStatus.PASSED, "Análise concluída; veja os achados."
-        elif find_executable(command) is None:
+        elif find_executable(command, untrusted_root(context), context.root) is None:
             status, detail = CheckStatus.UNAVAILABLE, "Ferramenta não instalada."
         else:
             status, detail = CheckStatus.ERROR, "Não concluiu a análise. Consulte os avisos."
         checks.append(CheckRun(kind="tool", command=command, status=status, detail=detail))
     return checks
+
+
+def _how_to_get(command: str, install: str) -> str:
+    """Explica a ausência: pode ser que só exista dentro do projeto, que não é usado."""
+    if find_executable(command) is None:
+        return install
+    return (
+        "Ela está dentro do projeto analisado e foi ignorada, porque a execução de código "
+        "dele não foi autorizada. Instale-a fora do projeto."
+    )
 
 
 def _external_findings(
@@ -299,9 +320,12 @@ def _external_findings(
             )
             record(adapter.name, CheckStatus.UNAVAILABLE, "Não se aplica às linguagens do projeto.")
             continue
-        if find_executable(adapter.executable) is None:
+        if find_executable(adapter.executable, untrusted_root(context), context.root) is None:
             record(adapter.name, CheckStatus.UNAVAILABLE, "Ferramenta não instalada.")
-            warnings.append(f"Ferramenta opcional ausente: {adapter.executable}")
+            warnings.append(
+                f"Ferramenta opcional ausente: {adapter.executable}. "
+                + _how_to_get(adapter.executable, "Instale-a ou não a solicite.")
+            )
             continue
         warnings.extend(
             f'Exclusão "{entry}" não repassada ao {adapter.name}: a ferramenta pode ler '

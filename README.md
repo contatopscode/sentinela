@@ -6,12 +6,16 @@ O Sentinela revisa projetos Python com verificações determinísticas de QA, se
 
 ## Instalação
 
-Requer Python 3.11 ou superior. O pacote se chama `sentinela-review` no PyPI; o comando é `sentinela`.
+Requer Python 3.11 ou superior. O pacote se chama `sentinela-review` e **ainda não está no PyPI**;
+o comando é `sentinela`.
 
 ```bash
-python -m pip install "sentinela-review[analysis]"
+python -m pip install "sentinela-review[analysis] @ git+https://github.com/contatopscode/sentinela.git"
 sentinela --help
 ```
+
+O guia [Instalação, CI e código não confiável](docs/instalacao.md) traz o passo a passo, os erros
+comuns e o comando para revisar um projeto desconhecido em um container isolado.
 
 A partir do código-fonte:
 
@@ -127,10 +131,10 @@ steps:
   - uses: actions/checkout@v7
     with:
       persist-credentials: false
-  - uses: ./
+  - uses: contatopscode/sentinela@SHA_DO_COMMIT
 ```
 
-Com `persist-credentials: false`, o token do checkout não fica gravado em `.git/config`, onde os testes do alvo poderiam lê-lo.
+Troque `SHA_DO_COMMIT` por um commit da `main`. Com `persist-credentials: false`, o token do checkout não fica gravado em `.git/config`, onde os testes do alvo poderiam lê-lo.
 
 Por padrão, a Action não executa os testes do alvo nem consulta a rede para advisories. Ative essas opções deliberadamente ao usar os inputs `run-tests`, `checks` (por exemplo, `typecheck,lint`) e `audit-dependencies`. As dependências do projeto precisam estar instaladas antes. Não use `pull_request_target` para executar código de pull requests não confiáveis.
 
@@ -147,7 +151,7 @@ steps:
   - uses: actions/checkout@v7
     with:
       persist-credentials: false
-  - uses: ./
+  - uses: contatopscode/sentinela@SHA_DO_COMMIT
     with:
       post-comment: "false"
       upload-sarif: "true"

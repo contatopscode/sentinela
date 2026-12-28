@@ -11,6 +11,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from sentinela.analyzers.commands import find_executable, restrict_environment
+
 
 class RemoteGitError(RuntimeError):
     """Falha de acesso a um repositório remoto."""
@@ -35,15 +37,20 @@ def repository_url(value: str) -> str:
 
 
 def _git(cwd: Path, *arguments: str, network: bool = False) -> str:
+    # O Git nunca vem de dentro da pasta consultada, que pode ser o projeto analisado.
+    git = find_executable("git", cwd)
+    if git is None:
+        raise RemoteGitError("Instale o Git para acessar repositórios remotos.")
     env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     env["GIT_TERMINAL_PROMPT"] = "0"
+    restrict_environment(env, cwd)
     if not network:
         env["GIT_CONFIG_NOSYSTEM"] = "1"
         env["GIT_CONFIG_GLOBAL"] = os.devnull
     try:
         result = subprocess.run(
             [
-                "git",
+                git,
                 "-c",
                 "protocol.allow=never",
                 "-c",

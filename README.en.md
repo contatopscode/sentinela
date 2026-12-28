@@ -6,12 +6,17 @@ Sentinela reviews Python projects with deterministic QA, security, and performan
 
 ## Installation
 
-Python 3.11 or newer is required. The package is named `sentinela-review` on PyPI; the command is `sentinela`.
+Python 3.11 or newer is required. The package is named `sentinela-review` and is **not published on PyPI yet**; the command is `sentinela`.
 
 ```bash
-python -m pip install "sentinela-review[analysis]"
+python -m pip install "sentinela-review[analysis] @ git+https://github.com/contatopscode/sentinela.git"
 sentinela --help
 ```
+
+The [installation, CI and untrusted code guide](docs/instalacao.md) (in Portuguese) has the step by
+step, common errors and the command to review an unknown project in an isolated container. A
+review without `--run-tests` or `--check` ignores programs, and relative `PATH` and `PYTHONPATH`
+entries, that point into the reviewed project.
 
 From source:
 
@@ -124,10 +129,10 @@ steps:
   - uses: actions/checkout@v7
     with:
       persist-credentials: false
-  - uses: ./
+  - uses: contatopscode/sentinela@COMMIT_SHA
 ```
 
-With `persist-credentials: false`, the checkout token is not stored in `.git/config`, where the target's tests could read it.
+Replace `COMMIT_SHA` with a commit from `main`. With `persist-credentials: false`, the checkout token is not stored in `.git/config`, where the target's tests could read it.
 
 By default, the Action does not run target tests or query the network for advisories. Enable those options deliberately with the `run-tests`, `checks` (for example, `typecheck,lint`) and `audit-dependencies` inputs. Install the project's dependencies first. Do not use `pull_request_target` to run untrusted pull request code.
 
@@ -144,7 +149,7 @@ steps:
   - uses: actions/checkout@v7
     with:
       persist-credentials: false
-  - uses: ./
+  - uses: contatopscode/sentinela@COMMIT_SHA
     with:
       post-comment: "false"
       upload-sarif: "true"

@@ -192,6 +192,8 @@ class AnalysisContext:
     excludes: tuple[str, ...] = DEFAULT_EXCLUDES
     dependency_files: tuple[Path, ...] = ()
     package_json_files: tuple[Path, ...] = ()
+    # Raiz analisada: continua valendo quando uma ferramenta roda em outro diretório.
+    project_root: Path | None = None
 
 
 def is_excluded(relative: Path, excludes: tuple[str, ...]) -> bool:
@@ -232,7 +234,10 @@ def collect_context(
     extra_excludes: tuple[str, ...] = (),
 ) -> AnalysisContext:
     """Valida o diretório e lista as fontes sem seguir symlinks e sem escrever nada."""
-    resolved = Path(root).expanduser().resolve(strict=True)
+    try:
+        resolved = Path(root).expanduser().resolve(strict=True)
+    except FileNotFoundError as exc:
+        raise ValueError(f"O caminho não existe: {root}") from exc
     if not resolved.is_dir():
         raise ValueError(f"O caminho não é um diretório: {resolved}")
     excludes = DEFAULT_EXCLUDES + tuple(extra_excludes)
@@ -297,6 +302,7 @@ def collect_context(
     ordered_text = tuple(sorted(text_files))
     return AnalysisContext(
         root=resolved,
+        project_root=resolved,
         python_files=tuple(sorted(python_files)),
         script_files=tuple(sorted(script_files)),
         text_files=ordered_text,

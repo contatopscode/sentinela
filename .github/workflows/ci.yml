@@ -62,3 +62,27 @@ jobs:
       - run: python -m pip install --upgrade pip build twine
       - run: python -m build
       - run: python -m twine check --strict dist/*
+
+  image:
+    name: Imagem isolada
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker build -t sentinela .
+      # Mesmo comando de docs/instalacao.md, sobre um projeto descartável.
+      - name: Revisa sem rede, somente leitura e sem privilégios
+        run: |
+          mkdir projeto
+          printf 'eval(input())\n' > projeto/app.py
+          docker run --rm \
+            --network none --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --pids-limit 256 --memory 1g \
+            --user "$(id -u):$(id -g)" \
+            --mount "type=bind,src=$PWD/projeto,dst=/workspace,readonly" \
+            sentinela | tee relatorio.md
+          grep -q 'app.py' relatorio.md
+          grep -q 'B307' relatorio.md
+          ! grep -q 'Ferramenta opcional ausente' relatorio.md

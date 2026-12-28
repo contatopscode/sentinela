@@ -16,7 +16,12 @@ from time import monotonic
 from xml.parsers import expat
 
 from sentinela.analyzers.base import CommandRunner
-from sentinela.analyzers.commands import ToolUnavailableError, run_command
+from sentinela.analyzers.commands import (
+    ToolUnavailableError,
+    find_executable,
+    run_command,
+    untrusted_root,
+)
 from sentinela.analyzers.suites import Suite, detect_suites
 from sentinela.collector import AnalysisContext
 from sentinela.models import Analyzer, CheckRun, CheckStatus, Finding, Severity
@@ -336,10 +341,13 @@ def changed_files(context: AnalysisContext, suffixes: tuple[str, ...]) -> set[st
         ["git", "ls-files", "--others", "--exclude-standard"],
     ]
     paths: set[str] = set()
+    git = find_executable("git", untrusted_root(context), context.root)
+    if git is None:
+        return paths
     for command in commands:
         try:
             result = subprocess.run(
-                command,
+                [git, *command[1:]],
                 cwd=context.root,
                 capture_output=True,
                 text=True,
