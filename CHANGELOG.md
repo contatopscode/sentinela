@@ -6,8 +6,14 @@ O formato segue o [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e 
 
 ## [Não publicado]
 
+### Segurança
+
+- A revisão estática não executa mais programas plantados no projeto analisado quando `PATH` ou `PYTHONPATH` apontam para ele (no Windows, também pelo diretório atual).
+- A Action não importa mais módulos Python do repositório revisado (um `pip/` ou `uuid.py` de um Pull Request era executado).
+
 ### Adicionado
 
+- [Guia de instalação, CI e isolamento](docs/instalacao.md), job de CI que revisa um projeto em container sem rede, e mensagens claras para caminho inexistente e ferramenta ausente.
 - Interface local: **Análises anteriores** reabre o resultado completo das execuções guardadas de cada projeto (`SENTINELA_HISTORY_LIMIT`, padrão 30), plano de ação e achados ganham filtros, e a comparação explica a diferença entre resolvidas e não verificáveis.
 - Fluxo da entrada em rotas Fastify, entre arquivos, até SQL, comandos do sistema, `eval` e HTML (`request-to-sql`, `request-to-shell`, `request-to-eval`, `request-to-html`), com o caminho percorrido no achado.
 - Controle de acesso por rota Fastify, com hooks herdados, plugins e decorators: prioridades `fastify-missing-access-control` e `fastify-object-access`, para revisão manual.
