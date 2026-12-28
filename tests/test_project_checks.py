@@ -359,7 +359,7 @@ def test_test_suites_and_external_tools_also_have_a_status(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write(tmp_path, "app.py", "x = 1\n")
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda _name: None)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda *_: None)
     monkeypatch.setattr("sentinela.orchestrator.run_command", lambda *_: (2, "", ""))
 
     report = review(collect_context(tmp_path, enabled_tools=("ruff",)))

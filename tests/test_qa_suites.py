@@ -728,7 +728,7 @@ def test_node_review_does_not_require_pytest_and_hides_output(
     _package(tmp_path, "tools/package.json")
     runner = Runner(npm=[1, 1])
     monkeypatch.setattr("sentinela.orchestrator.QAAnalyzer", partial(QAAnalyzer, runner))
-    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda _name: None)
+    monkeypatch.setattr("sentinela.orchestrator.find_executable", lambda *_: None)
     context = collect_context(tmp_path, run_tests=True, enabled_analyzers=("qa",))
 
     report = review(context)
@@ -743,7 +743,7 @@ def test_node_review_does_not_require_pytest_and_hides_output(
 @posix_only
 def test_npm_test_environment_has_no_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     script = _fake_npm(tmp_path, "env")
-    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda _name: script)
+    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda *_: script)
     monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
     context = AnalysisContext(root=tmp_path, python_files=())
 
@@ -764,7 +764,7 @@ def test_npm_test_timeout_also_kills_child_processes(
 ) -> None:
     marker = tmp_path / "sobreviveu"
     script = _fake_npm(tmp_path, f"(sleep 2; touch '{marker}') &\nwait")
-    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda _name: script)
+    monkeypatch.setattr("sentinela.analyzers.commands.find_executable", lambda *_: script)
     context = AnalysisContext(root=tmp_path, python_files=(), timeout_seconds=1)
 
     with pytest.raises(TimeoutError):
